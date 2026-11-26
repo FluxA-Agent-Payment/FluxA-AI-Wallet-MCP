@@ -5,6 +5,23 @@
       "path": "^/webhooks/shopify/orders$",
       "service": "http://127.0.0.1:8080"
     },
-    { "service": "http_status:404" }
+    {
+      "hostname": "checkout.fluxapay-qa.xyz",
+      "path": "^/shopping-demo/(demo\\.js|demo\\.css)?$",
+      "service": "http://127.0.0.1:18081"
+    },
+    {
+      "hostname": "checkout.fluxapay-qa.xyz",
+      "path": "^/(purchase-merchants|purchase-products/resolve|catalog/(search|lookup)|purchases)$",
+      "service": "http://127.0.0.1:18081"
+    },
+    {
+      "hostname": "checkout.fluxapay-qa.xyz",
+      "path": "^/purchases/[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}(/(cart|quote|confirm|events))?$",
+      "service": "http://127.0.0.1:18081"
+    },
+    {
+      "service": "http_status:404"
+    }
   ]
 }

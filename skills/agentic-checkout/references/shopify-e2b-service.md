@@ -31,7 +31,7 @@ When Shopify returns a ready checkout and an identifiable Shop Pay payment metho
 
 ## E2B test purchase demo
 
-Run the demo at `/shopping-demo/` on the private service. It offers Shop catalog checkout alongside configured E2B test stores. After connecting, rediscover an existing purchase by opening its demo URL with `?purchase=<purchase-UUID>`. An agent can use the same workflow through the Node SDK, HTTP, or the MCP `buy` tool. The first step can be a keyword search through Shop MCP or resolution of a configured Shopify store's product URL. Discovery can return stores that have no test-payment integration. Use `GET /purchase-merchants` to determine which configured stores can accept a purchase.
+Open the [FluxA QA shopping demo](https://checkout.fluxapay-qa.xyz/shopping-demo/) and connect with the QA service token. For local runs, use `/shopping-demo/` on the checkout service. It offers Shop catalog checkout alongside configured E2B test stores. After connecting, rediscover an existing purchase by opening its demo URL with `?purchase=<purchase-UUID>`. An agent can use the same workflow through the Node SDK, HTTP, or the MCP `buy` tool. The first step can be a keyword search through Shop MCP or resolution of a configured Shopify store's product URL. Discovery can return stores that have no test-payment integration. Use `GET /purchase-merchants` to determine which configured stores can accept a purchase.
 
 | Step | HTTP | SDK |
 | --- | --- | --- |
