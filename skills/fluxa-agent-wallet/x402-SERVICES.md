@@ -9,15 +9,25 @@ If nothing in the catalog fits, the discovery response ends with a `more` block 
 
 # 1. Discover x402 resources (APIs, skills, models)
 
-Search from the wallet CLI (recommended):
+Search from the wallet CLI (recommended). Describe the job in a few words; you get one line per endpoint across every provider, then matching skills and models:
 
 ```bash
-fluxa-wallet market search "<keywords>"           # APIs, skills, and models
-fluxa-wallet market search "<keywords>" --models  # scope to models
-fluxa-wallet market search --vendors              # list fundable vendors
+fluxa-wallet market search "rednote search notes" --sort price   # endpoints, cheapest first
+fluxa-wallet market endpoint anyapi/rednote/search                # its inputs and an example call
+fluxa-wallet market search "<keywords>" --models                  # scope to models
+fluxa-wallet market search --vendors                              # list fundable vendors
 ```
 
-Or hit the discovery endpoint directly:
+Without the CLI, the same endpoint search is plain HTTP (Markdown by default, `format=json` for JSON):
+
+```bash
+curl "https://agentmarket.fluxapay.xyz/api/discover/endpoints?q=rednote+search+notes&sort=price"
+curl "https://agentmarket.fluxapay.xyz/api/discover/endpoints/anyapi/rednote/search"
+```
+
+Filters: `max_price`, `provider`, `use_case`, `limit`, `offset`. Synonyms and Chinese names work (`xhs`, `小红书`, `抖音`).
+
+To browse whole providers instead, use the discovery endpoint:
 
 ```bash
 curl "https://agentmarket.fluxapay.xyz/api/discover?type=api,skill,model"
