@@ -158,12 +158,58 @@ async function http(url: string | URL, opts: { method?: string; auth?: Auth; bod
 }
 
 // --- commands: discovery -----------------------------------------------------
-async function cmdSearch(query: string, scope: 'all' | 'models' | 'vendors'): Promise<string> {
+async function cmdSearch(query: string, scope: 'all' | 'models' | 'vendors', opts: Record<string, string> = {}): Promise<string> {
   if (scope === 'models') return cmdModels(query);
   if (scope === 'vendors') return cmdVendors();
+  if (!query) return cmdCatalog();
+  // With a query: one line per API endpoint (endpoint search, sortable by
+  // price), then the skills and models that match.
+  const u = new URL(`${PLATFORM}/api/discover/endpoints`);
+  u.searchParams.set('format', 'json');
+  u.searchParams.set('q', query);
+  if (opts.sort) u.searchParams.set('sort', opts.sort);
+  if (opts.order) u.searchParams.set('order', opts.order);
+  if (opts['max-price']) u.searchParams.set('max_price', opts['max-price']);
+  if (opts.provider) u.searchParams.set('provider', opts.provider);
+  u.searchParams.set('limit', opts.limit || '20');
+  if (opts.offset) u.searchParams.set('offset', opts.offset);
+  const d = new URL(`${PLATFORM}/api/discover`);
+  d.searchParams.set('type', 'skill,model');
+  d.searchParams.set('q', query);
+  const [{ data: eps }, { data: other }] = await Promise.all([http(u), http(d)]);
+  const items: any[] = eps.items || [];
+  const lines: string[] = [];
+  if (items.length) {
+    const how = eps.sort === 'price' ? (eps.order === 'desc' ? ', priciest first' : ', cheapest first') : '';
+    lines.push(c.dim(`  ${eps.total} endpoint${eps.total === 1 ? '' : 's'}${how}${eps.matchedAllWords === false ? ' (closest matches)' : ''}`));
+    for (const e of items) {
+      const price = e.price === 0 ? 'free' : `$${e.price}${e.unit ? ` per ${e.unit}` : ''}`;
+      lines.push(`  ${KIND.api}  ${c.bold(String(e.id).padEnd(44))} ${c.dim(pad(price, 10))} ${c.gray(e.summary || '')}`);
+    }
+    const shown = (eps.offset || 0) + items.length;
+    if (shown < eps.total) lines.push(c.dim(`  more: --offset ${shown}`));
+    lines.push(c.dim(`  inputs and an example call: fluxa-wallet market endpoint <id>`));
+  }
+  const rest = [
+    ...(other.skills || []).map((r: any) => ({ kind: 'skill', slug: r.slug, desc: r.description || '', price: '' })),
+    ...(other.models || []).map((r: any) => ({ kind: 'model', slug: `${r.provider}/${r.id}`, desc: r.displayName || '', price: r.inputUnitsPer1M != null ? `${r.inputUnitsPer1M.toLocaleString()}u/Mtok in` : '' })),
+  ];
+  for (const r of rest) lines.push(`  ${KIND[r.kind]}  ${c.bold(pad(r.slug, 28))} ${c.gray(pad(r.desc, 42))} ${c.dim(r.price)}`);
+  if (!lines.length) return c.dim(`  no matches for "${query}"`);
+  return lines.join('\n');
+}
+
+// One endpoint's parameters and an example call (Markdown from the platform).
+async function cmdEndpoint(id: string): Promise<string> {
+  const clean = id.trim().replace(/^\/+/, '').replace(/^api\//, '');
+  if (!clean) die('usage: fluxa-wallet market endpoint <id>   (an id from market search, e.g. anyapi/rednote/search)');
+  const { data } = await http(`${PLATFORM}/api/discover/endpoints/${clean}`, { accept: 'text/markdown' });
+  return typeof data === 'string' ? data.trimEnd() : JSON.stringify(data, null, 2);
+}
+
+async function cmdCatalog(): Promise<string> {
   const u = new URL(`${PLATFORM}/api/discover`);
   u.searchParams.set('type', 'api,skill,model');
-  if (query) u.searchParams.set('q', query);
   const { data } = await http(u);
   const rows = [
     ...(data.apiServers || []).map((r: any) => ({ kind: 'api', slug: r.slug, desc: r.description || '', price: r.priceUsd ? (r.priceUsd.min === r.priceUsd.max ? `$${r.priceUsd.min}` : `$${r.priceUsd.min}-${r.priceUsd.max}`) : '' })),
@@ -171,7 +217,7 @@ async function cmdSearch(query: string, scope: 'all' | 'models' | 'vendors'): Pr
     ...(data.models || []).map((r: any) => ({ kind: 'model', slug: `${r.provider}/${r.id}`, desc: r.displayName || '', price: r.inputUnitsPer1M != null ? `${r.inputUnitsPer1M.toLocaleString()}u/Mtok in` : '' })),
   ];
   const lines: string[] = [];
-  if (!rows.length) return c.dim('  no matches' + (query ? ` for "${query}"` : ''));
+  if (!rows.length) return c.dim('  no matches');
   lines.push(c.dim(`  ${rows.length} result${rows.length === 1 ? '' : 's'} · ${PLATFORM}/api/discover`));
   for (const r of rows) lines.push(`  ${KIND[r.kind]}  ${c.bold(pad(r.slug, 28))} ${c.gray(pad(r.desc, 42))} ${c.dim(r.price)}`);
   return lines.join('\n');
@@ -375,7 +421,8 @@ ${c.bold('market')} ${c.dim('— what you\'re working with')}
   ${c.bold('Commands')} (run with the ${c.cyan('fluxa-wallet')} prefix)
 
   ${c.bold('Discovery & planning')}
-    ${c.cyan('market search ["<q>"]')}                      discover APIs, models, and skills
+    ${c.cyan('market search "<q>" [--sort price]')}         find endpoints for a job, plus skills and models
+    ${c.cyan('market endpoint <id>')}                       an endpoint's inputs and an example call
     ${c.cyan('market search --models ["<q>"]')}             list models and dollar rates
     ${c.cyan('market search --vendors')}                    list model providers
     ${c.cyan('plan-tool-use "<task>"')}                      recommend tools for a task
@@ -748,9 +795,12 @@ export async function runMarketCommand(
         break;
       case 'market search': {
         const scope = options.vendors ? 'vendors' : options.models ? 'models' : 'all';
-        raw = await cmdSearch(positionals.join(' ').trim(), scope);
+        raw = await cmdSearch(positionals.join(' ').trim(), scope, options);
         break;
       }
+      case 'market endpoint':
+        raw = await cmdEndpoint(positionals.join(' '));
+        break;
       case 'market model remainingUsage':
         raw = await cmdRemainingUsage();
         break;

@@ -192,7 +192,8 @@ COMMANDS:
 
 MARKETPLACE COMMANDS:
   plan-tool-use "<task>"    Recommend the models, APIs and skills for a task
-  market search "<q>"       Discover resources (add --models or --vendors to scope)
+  market search "<q>"       Find endpoints for a job (--sort price), plus skills and models (--models or --vendors to scope)
+  market endpoint <id>      An endpoint's inputs and an example call
   market model remainingUsage            Prepaid Balance ($1 = 1 Balance)
   market model topup [--bundle <slug> | --amount <usd>]   Top up the Balance via x402; --mandate <id> reuses an approved budget
   market model usageHistory              Spend and topup history
@@ -608,18 +609,30 @@ recommended calls yourself and settle any 402s via the wallet.
 Example:
   fluxa-wallet plan-tool-use "scrape a site and summarize it"`,
 
-  'market search': `Usage: fluxa-wallet market search "<query>" [--models | --vendors]
+  'market search': `Usage: fluxa-wallet market search "<query>" [--sort price] [--max-price <usd>] [--models | --vendors]
 
-Discover marketplace resources. With no flag, searches APIs, skills and models.
+Find the API endpoint for a job: one line per endpoint across every provider,
+then matching skills and models. With no query, lists the whole catalog.
 
 Options:
+  --sort <s>          relevance (default), price (cheapest first) or popular
+  --order <o>         asc or desc
+  --max-price <usd>   only endpoints at or below this price per call
+  --provider <slug>   only this provider's endpoints
+  --limit <n>         endpoints per page (default 20, max 100); --offset <n> for the next page
   --models            Scope to models (with optional query as a vendor filter)
   --vendors           List fundable vendors instead of searching
 
 Examples:
-  fluxa-wallet market search "video"
+  fluxa-wallet market search "rednote search notes" --sort price
+  fluxa-wallet market search "verify email" --max-price 0.01
   fluxa-wallet market search --models
   fluxa-wallet market search --vendors`,
+
+  'market endpoint': `Usage: fluxa-wallet market endpoint <id>
+
+One endpoint's method, URL, price, parameters and an example call. The id comes
+from market search (e.g. anyapi/rednote/search).`,
 
   'market model remainingUsage': `Usage: fluxa-wallet market model remainingUsage
 
@@ -3662,6 +3675,7 @@ async function main() {
     // multi-word command strings route through one handler in src/market/client.
     case 'plan-tool-use':
     case 'market search':
+    case 'market endpoint':
     case 'market model remainingUsage':
     case 'market model usageHistory':
     case 'market keys':
