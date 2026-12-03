@@ -21,6 +21,11 @@
       "service": "http://127.0.0.1:18081"
     },
     {
+      "hostname": "checkout.fluxapay-qa.xyz",
+      "path": "^/v1/browser-proxy/payments$",
+      "service": "http://127.0.0.1:18081"
+    },
+    {
       "service": "http_status:404"
     }
   ]

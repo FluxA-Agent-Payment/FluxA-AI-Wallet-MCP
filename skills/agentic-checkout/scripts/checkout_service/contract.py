@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 PCI_HOST = "checkout.pci.shopifyinc.com"
-LIVE_CARD_MODE = "live_card"
+WALLET_PUSH_MODE = "wallet_push"
 TEST_CARDS = {
     "shopify_test_gateway": frozenset({"1", "2", "3"}),
     "shopify_payments": frozenset({"4242424242424242", "4000000000000002"}),
@@ -128,13 +128,13 @@ def uses_test_data(gateway: str, email: str, card_number: str) -> bool:
 
 
 def normalize_live_payment(payment: dict) -> dict[str, str]:
-    if (not isinstance(payment, dict) or payment.keys() != {"card_number", "exp", "cvc", "name"}
+    if (not isinstance(payment, dict) or payment.keys() != {"network_token", "exp", "security_code", "name"}
             or any(not isinstance(value, str) or len(value) > 100 for value in payment.values())):
         raise ValueError("Invalid browser card.")
-    pan = payment["card_number"].replace(" ", "").replace("-", "")
-    exp = re.fullmatch(r"(0[1-9]|1[0-2])(?:\s*/\s*(?:20)?)?([0-9]{2})", payment["exp"].strip())
-    cvc, name = payment["cvc"], payment["name"].strip()
-    if (not re.fullmatch(r"[0-9]{12,19}", pan) or pan in SHOPIFY_TEST_NUMBERS or not exp
+    token = payment["network_token"]
+    exp = re.fullmatch(r"(0[1-9]|1[0-2])/[0-9]{2}", payment["exp"])
+    cvc, name = payment["security_code"], payment["name"].strip()
+    if (not re.fullmatch(r"[0-9]{13,19}", token) or token in SHOPIFY_TEST_NUMBERS or not exp
             or not re.fullmatch(r"[0-9]{3,4}", cvc) or not name or not name.isprintable()):
         raise ValueError("Invalid browser card.")
-    return {"card_number": pan, "exp": f"{exp[1]}/{exp[2]}", "cvc": cvc, "name": name}
+    return {"card_number": token, "card_exp": payment["exp"], "card_cvc": cvc, "card_name": name}

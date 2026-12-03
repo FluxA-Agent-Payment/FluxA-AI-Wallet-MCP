@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import UUID
 
 from .api import create_app
-from .card_provider import CardProvider
+from .browser_proxy import ProxyConfig
 from .contract import CheckoutGrant, PreviewStore, TestStore, checkout_entry_host
 from .purchase import PurchaseMerchant
 
@@ -31,10 +31,12 @@ def app():
     event_url, event_secret = os.environ.get("CHECKOUT_PURCHASE_EVENT_URL"), os.environ.get("CHECKOUT_PURCHASE_EVENT_SECRET")
     if bool(event_url) != bool(event_secret):
         raise ValueError("Configure both the purchase callback URL and signing secret.")
-    card_origin = os.environ.get("CHECKOUT_CARD_PROVIDER_ORIGIN")
-    card_token = os.environ.get("CHECKOUT_CARD_PROVIDER_TOKEN")
-    if bool(card_origin) != bool(card_token):
-        raise ValueError("Configure both the checkout card provider origin and bearer token.")
+    proxy_token = os.environ.get("BROWSER_PROXY_S2S_TOKEN", "").strip()
+    proxy = ProxyConfig(
+        proxy_token, os.environ.get("FLUXA_WALLET_BASE_URL", "").rstrip("/"),
+        tuple(os.environ.get("CARDVAULT_ALLOWED_HOSTS", "").split()),
+        tuple(os.environ.get("BROWSER_PROXY_SHOPIFY_HOSTS", "").split()),
+    ) if proxy_token else None
 
     def purchase_credentials(_, host, country):
         settings = configured[host]
@@ -47,7 +49,7 @@ def app():
         "purchase_merchants": purchase_merchants,
         "purchase_credentials": purchase_credentials,
         "purchase_card": purchase_card,
-        "purchase_card_provider": CardProvider(card_origin, card_token) if card_origin else None,
+        "browser_proxy_config": proxy,
         "purchase_events": (event_url, event_secret) if event_url else None,
         "order_webhooks": order_webhooks,
         "preview_stores": previews,

@@ -198,11 +198,12 @@ def create_app(
     purchase_card: Callable[[UUID, str], dict] | None = None,
     purchase_events: tuple[str, str] | None = None,
     purchase_shop_session: Callable[[UUID], ShopSession | None] | None = None,
-    purchase_card_provider=None,
+    browser_proxy_config=None,
 ) -> FastAPI:
     """Connect the API to the purchase approval, profile, vault and Shopify receipt ports."""
     from .purchase import PurchaseFlow, mount_purchase_routes, validate_merchants
     from .purchase_events import EventDelivery, apply_shopify_event
+    from .browser_proxy import BrowserProxy, mount_browser_proxy
 
     preview_stores = dict(preview_stores or {})
     test_stores = dict(test_stores)
@@ -213,7 +214,7 @@ def create_app(
         raise ValueError("Configure a test card provider for purchase merchants.")
     if len(bearer_token) < 32:
         raise ValueError("Configure a checkout service token.")
-    if test_stores or preview_stores or purchase_merchants or purchase_card_provider is not None:
+    if test_stores or preview_stores or purchase_merchants or browser_proxy_config is not None:
         template_name, _, build_id = (template or "").rpartition(":")
         if not template_name or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", build_id):
             raise ValueError("Pin the E2B template by build UUID.")
@@ -251,8 +252,8 @@ def create_app(
 
     flow = PurchaseFlow(
         attempts, purchase_merchants, purchase_credentials, purchase_card, template, digest, read_provider,
-        card_provider=purchase_card_provider,
     )
+    proxy = BrowserProxy(browser_proxy_config, attempts, template, digest) if browser_proxy_config else None
     shop_purchases = ShopPurchases(flow.purchases, purchase_shop_session, read_provider)
     delivery = EventDelivery(flow.purchases, *purchase_events) if purchase_events else None
 
@@ -260,12 +261,17 @@ def create_app(
     async def lifespan(_):
         stop = asyncio.Event()
         task = asyncio.create_task(delivery.run(stop)) if delivery else None
+        if proxy:
+            proxy.resume()
+        callbacks = asyncio.create_task(proxy.deliver(stop)) if proxy else None
         try:
             yield
         finally:
             stop.set()
             if task:
                 await task
+            if callbacks:
+                await callbacks
             providers.shutdown(wait=False, cancel_futures=True)
 
     def load_profile(approval_id):
@@ -496,6 +502,7 @@ def create_app(
                 close_sandbox(sandbox)
 
     mount_purchase_routes(app, require_service, flow, preview_stores, shop_purchases)
+    mount_browser_proxy(app, proxy)
 
     @app.post("/webhooks/shopify/orders")
     async def shopify_order(request: Request):

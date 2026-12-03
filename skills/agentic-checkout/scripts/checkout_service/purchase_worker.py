@@ -6,6 +6,7 @@ import math
 import sys
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
@@ -16,17 +17,18 @@ from shopify.security import digits, looks_like_security_verification
 
 from .buyer import Guest, approved_groups, delivery_options, select_shipping, shipping_method
 from .contract import (
-    LIVE_CARD_MODE, PURCHASE_QUOTE_PATH, PURCHASE_SELECTION_PATH, RECEIPT_PATH, RECEIPT_TIMEOUT, SANDBOX_TIMEOUT,
-    CheckoutGrant, checkout_identity, normalize_live_payment,
+    WALLET_PUSH_MODE, PURCHASE_QUOTE_PATH, PURCHASE_SELECTION_PATH, RECEIPT_PATH, RECEIPT_TIMEOUT, SANDBOX_TIMEOUT,
+    CheckoutGrant, checkout_identity,
     uses_test_data, validate_approval, validate_selections,
 )
 from .observation import (
-    checkout_step, current_route, navigate_shopify_checkout, read_shopify_checkout, total_rows, totals_binding,
+    checkout_step, current_route, navigate_shopify_checkout, read_quote, read_shopify_checkout, total_rows, totals_binding,
 )
 from .one_page import FORM, blank_card_form, form_matches, opt_out, payment_action, select_card, shows_test_gateway
 from .preview import resolve_checkout
+from .vault_redeem import RedemptionFailed, redeem_card
 from .worker import (
-    MANUAL, CheckoutStopped, PreparedCheckout, approved_details, check_snapshot, fill_payment, submit_prepared,
+    MANUAL, CheckoutStopped, PreparedCheckout, approved_checkout, approved_details, check_snapshot, fill_payment, submit_prepared,
     update_guest, write_result,
 )
 
@@ -40,9 +42,9 @@ class ShippingChoiceRequired(CheckoutStopped):
 async def prepare_quote(
     page: Page, payload: dict, expires_at: float, request_shipping: Callable[[dict], Awaitable[dict]],
 ) -> tuple[dict, CheckoutGrant, PreparedCheckout]:
-    profile, items = payload["profile"], payload["items"]
+    profile, items = payload["profile"], payload.get("items")
+    wallet_push = payload.get("card_mode") == WALLET_PUSH_MODE
     requested = payload.get("shipping_options")
-    validate_selections(items, {} if requested is None else requested)
     if "payment" in profile:
         raise CheckoutStopped("checkout_unavailable")
     guest = Guest.from_profile(profile, normalize_guest_profile(profile))
@@ -68,6 +70,13 @@ async def prepare_quote(
     if looks_like_security_verification(text) or MANUAL.search(text):
         raise CheckoutStopped("manual_verification")
 
+    state, _ = await read_shopify_checkout(page)
+    if wallet_push:
+        cart = read_quote(state) if state else None
+        if cart is None:
+            raise CheckoutStopped("unsupported_checkout")
+        items = cart.items
+    validate_selections(items, {} if requested is None else requested)
     scope = {"items": items, "expires_at": expires_at}
     checkout_id = None
 
@@ -84,13 +93,16 @@ async def prepare_quote(
             raise CheckoutStopped("checkout_not_ready")
         return state
 
-    state, _ = await snapshot()
+    check_snapshot(page, identity, state, **scope)
     checkout_id = state["id"]
     step = checkout_step(state)
     route = step[0] if step else None
     if current_route(page) != (*identity, route) or route == "review":
         raise CheckoutStopped("checkout_not_ready")
     method = shipping_method(state)
+    if wallet_push and not method and guest.delivery:
+        profile = {**profile, "delivery": {}, "billing": {**profile["billing"], "same_as_delivery": False}}
+        guest = Guest.from_profile(profile, normalize_guest_profile(profile))
     if bool(method) != bool(guest.delivery):
         raise CheckoutStopped("identity_incomplete")
     if not guest.contact_matches(state, method):
@@ -132,7 +144,7 @@ async def prepare_quote(
     form = page.locator(FORM).filter(visible=True)
     try:
         await form.wait_for()
-        if payload.get("card_mode") == LIVE_CARD_MODE and await shows_test_gateway(page):
+        if wallet_push and await shows_test_gateway(page):
             raise CheckoutStopped("payment_method_unavailable")
         if not await select_card(form) or not await blank_card_form(form):
             raise CheckoutStopped("payment_method_unavailable")
@@ -177,6 +189,47 @@ async def prepare_quote(
     }, grant, prepared
 
 
+async def run_wallet_checkout(page: Page, payload: dict) -> dict:
+    """Execute the approved Wallet push against the native Shopify payment page."""
+    expires_at = payload["expires_at"]
+
+    async def shipping_required(options):
+        raise ShippingChoiceRequired(options)
+
+    try:
+        async with asyncio.timeout(expires_at - time.time()):
+            _, grant, quoted = await prepare_quote(page, payload, expires_at, shipping_required)
+            identity = checkout_identity(grant.checkout_url)
+            state, observed = await approved_checkout(page, grant, identity, quoted.checkout_id)
+            approved_details(state, quoted.guest, grant.shipping_options)
+            actual = observed.total
+            if observed.currency != payload["currency"]:
+                return {"status": "aborted", "failure_code": "CURRENCY_MISMATCH"}
+            if actual > payload["expected_amount_minor"]:
+                return {"status": "aborted", "failure_code": "AMOUNT_EXCEEDED", "actual_amount_minor": actual}
+            if (current_route(page) != quoted.route or actual != grant.total_minor_units
+                    or observed.currency != grant.currency or totals_binding(total_rows(state)) != quoted.totals):
+                return {"status": "aborted", "failure_code": "TOTAL_MISMATCH"}
+            data, credential_expiry = await redeem_card(payload["redeem_url"], payload["vault_host"], payload["cardholder_name"])
+            grant = replace(grant, expires_at=min(expires_at, credential_expiry))
+            form = page.locator(FORM).filter(visible=True)
+            status, prepared = await fill_payment(
+                page, grant, identity, quoted.guest, quoted.checkout_id, form, data, quoted.route,
+                quoted=quoted, live_card=True,
+            )
+    except (CheckoutStopped, RedemptionFailed) as exc:
+        return {"status": "aborted", "failure_code": str(exc).upper()}
+    except TimeoutError:
+        return {"status": "aborted", "failure_code": "REDEEM_EXPIRED"}
+    except (AttributeError, Error, KeyError, TypeError, ValueError):
+        return {"status": "aborted", "failure_code": "CHECKOUT_UNAVAILABLE"}
+
+    result = await submit_prepared(page, grant, prepared) if prepared else {"status": status}
+    if result["status"] not in {"submitted", "payment_failed", "reconciliation_required"}:
+        result = {"status": "aborted", "failure_code": result["status"].upper()}
+    return {**result, "actual_amount_minor": actual}
+
+
 async def run_purchase(
     page: Page, payload: dict, publish_quote: Callable[[dict], None], read_next: Callable[[], Awaitable[dict | None]],
     *, publish_selection: Callable[[dict], None],
@@ -199,11 +252,8 @@ async def run_purchase(
 
     try:
         hard_deadline = payload["expires_at"]
-        card_mode = payload.get("card_mode", "test_card")
-        if (type(hard_deadline) not in (int, float) or not math.isfinite(hard_deadline)
-                or card_mode not in ("test_card", LIVE_CARD_MODE)):
+        if type(hard_deadline) not in (int, float) or not math.isfinite(hard_deadline):
             raise ValueError("Invalid purchase launch.")
-        live_card = card_mode == LIVE_CARD_MODE
         expires_at = min(hard_deadline, time.time() + SANDBOX_TIMEOUT) - RECEIPT_TIMEOUT - 5
         if expires_at <= time.time():
             raise CheckoutStopped("approval_expired")
@@ -223,40 +273,32 @@ async def run_purchase(
         return None
 
     publish_result(result)
-    invalid_card = "live_card_required" if live_card else "test_data_required"
     try:
         async with asyncio.timeout(expires_at - time.time()):
             approval = await read_next()
         if approval is None or time.time() >= expires_at:
             return {"status": "approval_expired"}
-        if live_card:
-            if approval.keys() != {"gateway", "payment"} or approval["gateway"] != "shopify_payments":
-                return {"status": invalid_card}
-            payment = normalize_live_payment(approval["payment"])
-            data = {"card_number": payment["card_number"], "card_exp": payment["exp"],
-                    "card_cvc": payment["cvc"], "card_name": payment["name"]}
-        else:
-            payment = {key: approval["payment"][key] for key in ("card_number", "exp", "cvc", "name")}
-            data = build_sensitive_data(normalize_profile({**payload["profile"], "payment": payment}, require_postal=False))
-            if (not uses_test_data(approval["gateway"], quoted.guest.email, data["card_number"])
-                    or len(digits(data["card_exp"])) != 4 or len(digits(data["card_cvc"])) not in (3, 4)
-                    or not data["card_name"]):
-                return {"status": invalid_card}
+        payment = {key: approval["payment"][key] for key in ("card_number", "exp", "cvc", "name")}
+        data = build_sensitive_data(normalize_profile({**payload["profile"], "payment": payment}, require_postal=False))
+        if (not uses_test_data(approval["gateway"], quoted.guest.email, data["card_number"])
+                or len(digits(data["card_exp"])) != 4 or len(digits(data["card_cvc"])) not in (3, 4)
+                or not data["card_name"]):
+            return {"status": "test_data_required"}
     except TimeoutError:
         return {"status": "approval_expired"}
     except (AttributeError, KeyError, TypeError, ValueError):
-        return {"status": invalid_card}
+        return {"status": "test_data_required"}
 
     identity = checkout_identity(grant.checkout_url)
     form = page.locator(FORM).filter(visible=True)
     try:
-        async with asyncio.timeout(expires_at - time.time()):
+        async with asyncio.timeout(grant.expires_at - time.time()):
             text = await page.locator("body").inner_text()
             if looks_like_security_verification(text) or MANUAL.search(text):
                 return {"status": "manual_verification"}
             status, prepared = await fill_payment(
                 page, grant, identity, quoted.guest, quoted.checkout_id, form, data, quoted.route,
-                quoted=quoted, live_card=live_card,
+                quoted=quoted,
             )
     except TimeoutError:
         return {"status": "approval_expired"}
@@ -281,10 +323,13 @@ async def main() -> None:
             try:
                 page = await browser.new_page(locale="en-US", service_workers="block", accept_downloads=False)
                 page.set_default_timeout(5_000)
-                receipt = await run_purchase(
-                    page, payload, lambda result: write_result(PURCHASE_QUOTE_PATH, result), lambda: read_message(reader),
-                    publish_selection=lambda result: write_result(PURCHASE_SELECTION_PATH, result),
-                )
+                if payload.get("card_mode") == WALLET_PUSH_MODE:
+                    receipt = await run_wallet_checkout(page, payload)
+                else:
+                    receipt = await run_purchase(
+                        page, payload, lambda result: write_result(PURCHASE_QUOTE_PATH, result), lambda: read_message(reader),
+                        publish_selection=lambda result: write_result(PURCHASE_SELECTION_PATH, result),
+                    )
                 if receipt is not None:
                     write_result(RECEIPT_PATH, receipt)
             finally:

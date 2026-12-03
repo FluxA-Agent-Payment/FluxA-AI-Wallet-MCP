@@ -4,14 +4,17 @@ import asyncio
 import json
 import time
 import unittest
+from datetime import datetime, timezone
 from html import escape
+from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
+import httpx
 from playwright.async_api import async_playwright
 
 from checkout_service.contract import CheckoutGrant
 from checkout_service.preview import run_preview
-from checkout_service.purchase_worker import run_purchase
+from checkout_service.purchase_worker import run_purchase, run_wallet_checkout
 from checkout_service.worker import run_checkout
 
 
@@ -30,7 +33,8 @@ QUOTE = {
 ORDER_ID = "gid://shopify/Order/1042"
 PAYMENT_ORIGIN = "https://checkout.pci.shopifyinc.com"
 UNTRUSTED_CARD_ORIGIN = "https://checkout.pci.shopifyinc.com.fixture.invalid"
-LIVE_CARD_FIXTURE = {"card_number": "0009 8765 4321 2345", "exp": "12/2034", "cvc": "1234", "name": "Fixture Buyer"}
+VAULT_HOST = "vault.fixture.example.com"
+REDEEM_URL = f"https://{VAULT_HOST}/v1/credential-redeem-sessions/049846c6-4ded-43f2-a2ed-134668c01f68.fixture_capability_only_1234567890"
 PAYMENT_FIELDS = {
     "number": ("Card number", "cc-number", "1"),
     "expiry": ("Expiration date (MM / YY)", "cc-exp", "12/34"),
@@ -89,13 +93,15 @@ BLOCKED_REDIRECTS = {
 }
 DELIVERY_CHOICE_CASES = {"purchase_delivery_required", "purchase_delivery_selected", "purchase_delivery_changed"}
 LIVE_PURCHASE_CASES = {
-    "live_review_steps": {"status": "submitted", "order_id": ORDER_ID},
-    "live_repriced": {"status": "total_mismatch"},
-    "live_checkout_replaced": {"status": "checkout_unavailable"},
-    "live_pci_redirect": {"status": "payment_fields_incomplete"},
-    "live_test_gateway": {"status": "payment_method_unavailable"},
-    "live_test_card": {"status": "live_card_required"},
-    "live_test_credentials": {"status": "live_card_required"},
+    "live_review_steps": {"status": "submitted", "order_id": ORDER_ID, "actual_amount_minor": 1234},
+    "live_wallet_over_ceiling": {"status": "aborted", "failure_code": "AMOUNT_EXCEEDED", "actual_amount_minor": 1234},
+    "live_wallet_wrong_currency": {"status": "aborted", "failure_code": "CURRENCY_MISMATCH"},
+    "live_repriced": {"status": "aborted", "failure_code": "TOTAL_MISMATCH", "actual_amount_minor": 1234},
+    "live_pci_redirect": {"status": "aborted", "failure_code": "PAYMENT_FIELDS_INCOMPLETE", "actual_amount_minor": 1234},
+    "live_wallet_redirect": {"status": "aborted", "failure_code": "REDEEM_UNAVAILABLE"},
+    "live_wallet_already_redeemed": {"status": "aborted", "failure_code": "REDEEM_EXPIRED"},
+    "live_wallet_expired": {"status": "aborted", "failure_code": "REDEEM_EXPIRED"},
+    "live_wallet_unsupported_code": {"status": "aborted", "failure_code": "DAVV_INVALID"},
 }
 PURCHASE_REVIEW_CASES = {"purchase_review_steps", "live_review_steps"}
 PURCHASE_CASES = {"purchase_approved", "purchase_repriced", *PURCHASE_REVIEW_CASES, *DELIVERY_CHOICE_CASES, *LIVE_PURCHASE_CASES}
@@ -357,7 +363,7 @@ def review_document(scenario):
 
 class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_live_card_requires_current_approval_and_trusted_pci_form(self):
-        """Observe card edits and final POSTs in Chromium to guard the live credential boundary."""
+        """An over-ceiling checkout cannot redeem, and only verified Shopify controls receive a valid credential."""
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(args=["--enable-features=WebMCP"])
             try:
@@ -443,6 +449,28 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
         card_inputs = {}
         server = None
         escape_url = None
+        vault_requests = []
+
+        async def redeem(_transport, request):
+            vault_requests.append((request.method, str(request.url), request.headers.get("authorization"), request.content))
+            self.assertEqual(card_inputs, {})
+            self.assertEqual(merchant_posts, [])
+            if scenario == "live_repriced":
+                await page.evaluate("state.totals[0].amount = 1235")
+            if scenario == "live_pci_redirect":
+                frame = page.frame(name="card-fields-verification_value-fixture")
+                await frame.goto(f"{UNTRUSTED_CARD_ORIGIN}/verification_value")
+            if scenario == "live_wallet_redirect":
+                return httpx.Response(307, headers={"Location": "https://untrusted.fixture.example.com/"})
+            if scenario == "live_wallet_already_redeemed":
+                return httpx.Response(410)
+            response = {"success": True, "data": {
+                "virtual_card_id": "fixture-card", "payment_token": "0009876543212345", "exp_month": 12, "exp_year": 2034,
+                "credential_expires_at": datetime.fromtimestamp(time.time() + 90, timezone.utc).isoformat(),
+                "dynamic_data_type": "DAVV",
+                "dynamic_value": "long-VIC-cryptogram" if scenario == "live_wallet_unsupported_code" else "1234",
+            }}
+            return httpx.Response(200, stream=httpx.ByteStream(json.dumps(response).encode()))
 
         async def off_route_response(reader, writer):
             try:
@@ -562,8 +590,6 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
                 if scenario in PURCHASE_REVIEW_CASES:
                     payload["shipping_options"] = {"shipment_1": {"selected_option_id": "standard"}}
                 live = scenario in LIVE_PURCHASE_CASES
-                if live:
-                    payload["card_mode"] = "live_card"
 
                 async def read_next():
                     self.assertEqual(len(quotes), 1)
@@ -591,23 +617,28 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
                     })
                     if scenario == "purchase_delivery_selected":
                         self.assertTrue(await page.evaluate("window.deliveryChoicePage === true"))
-                    if scenario in {"purchase_repriced", "live_repriced"}:
+                    if scenario == "purchase_repriced":
                         await page.evaluate("state.totals[0].amount = 1235")
-                    if scenario == "live_checkout_replaced":
-                        await page.evaluate("state.id = 'gid://shopify/Checkout/replacement'")
-                    if scenario == "live_pci_redirect":
-                        frame = page.frame(name="card-fields-verification_value-fixture")
-                        await frame.goto(f"{UNTRUSTED_CARD_ORIGIN}/verification_value")
-                    if scenario == "live_test_gateway":
-                        await page.evaluate("document.body.insertAdjacentHTML('beforeend', '<p>Test payment gateway</p>')")
-                    if live and scenario != "live_test_credentials":
-                        card = LIVE_CARD_FIXTURE
-                        if scenario == "live_test_card":
-                            card = {**card, "card_number": "5555 5555 5555 4444"}
-                        return {"gateway": "shopify_payments", "payment": card}
                     return {"gateway": "shopify_test_gateway", "payment": PROFILE["payment"]}
 
-                result = await run_purchase(page, payload, quotes.append, read_next, publish_selection=selections.append)
+                if live:
+                    payload.update(
+                        card_mode="wallet_push", redeem_url=REDEEM_URL, vault_host=VAULT_HOST,
+                        checkout_url=f"{CHECKOUT_URL}/information" if scenario == "live_review_steps" else CHECKOUT_URL,
+                        cardholder_name="Fixture Buyer",
+                        expected_amount_minor=1233 if scenario == "live_wallet_over_ceiling" else 1250,
+                        currency="CAD" if scenario == "live_wallet_wrong_currency" else "USD",
+                        expires_at=time.time() + (-1 if scenario == "live_wallet_expired" else 110),
+                    )
+                    payload.pop("items")
+                    with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", redeem):
+                        result = await run_wallet_checkout(page, payload)
+                    if scenario in {"live_wallet_over_ceiling", "live_wallet_wrong_currency", "live_wallet_expired"}:
+                        self.assertEqual(vault_requests, [])
+                    else:
+                        self.assertEqual(vault_requests, [("POST", REDEEM_URL, None, b"")])
+                else:
+                    result = await run_purchase(page, payload, quotes.append, read_next, publish_selection=selections.append)
                 self.assertEqual(result, expected_result)
                 if scenario == "purchase_delivery_required":
                     self.assertEqual(selections, [{"status": "approval_expired"}])
