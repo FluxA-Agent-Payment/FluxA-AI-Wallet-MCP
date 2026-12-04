@@ -185,8 +185,9 @@ class BrowserProxy:
         sandbox = None
         result = failure("aborted", "BROWSER_UNAVAILABLE")
         try:
+            sandbox_key = "wallet-" + sha256(payment_id.encode()).hexdigest()
             sandbox = open_sandbox(self.template, self.digest, (payload["checkout_host"], payload["vault_host"], *SHOPIFY_HOSTS),
-                                   payment_id, expires_at=payload["expires_at"])
+                                   sandbox_key, expires_at=payload["expires_at"])
             worker = start_worker(sandbox, "purchase_worker", max(1, int(deadline - time.time())))
             if time.time() >= payload["expires_at"]:
                 result = failure("aborted", "REDEEM_EXPIRED")
