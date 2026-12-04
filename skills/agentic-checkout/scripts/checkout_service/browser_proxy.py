@@ -20,8 +20,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .api import close_sandbox, open_sandbox, start_worker
 from .attempts import UNKNOWN, checkout_digest
-from .contract import ORDER_ID, PCI_HOST, RECEIPT_PATH, RECEIPT_TIMEOUT, WALLET_PUSH_MODE, WORKER_TIMEOUT, checkout_url_parts
-from .contract import checkout_identity, is_hostname
+from .contract import ORDER_ID, PCI_HOST, RECEIPT_PATH, RECEIPT_TIMEOUT, WALLET_PUSH_MODE, WORKER_TIMEOUT
+from .contract import checkout_entry_host, checkout_identity, is_hostname
 from .vault_redeem import expiry_seconds, validate_redeem_url
 
 LOGGER = logging.getLogger(__name__)
@@ -300,8 +300,12 @@ def mount_browser_proxy(app, proxy):
             payment = Payment.model_validate_json(bytes(body))
             if request.headers.get("idempotency-key") != payment.paymentId:
                 raise ValueError("Missing payment idempotency binding.")
-            host = checkout_url_parts(payment.checkoutUrl).netloc
-            _, checkout_token = checkout_identity(payment.checkoutUrl)
+            host = checkout_entry_host(payment.checkoutUrl)
+            entry_path = urlsplit(payment.checkoutUrl).path
+            if entry_path.startswith("/cart/c/"):
+                checkout_token = entry_path.rstrip("/").rsplit("/", 1)[-1]
+            else:
+                _, checkout_token = checkout_identity(payment.checkoutUrl)
             if (not all(map(is_hostname, payment.allowedHosts))
                     or not any(host == allowed or host.endswith("." + allowed) for allowed in payment.allowedHosts)):
                 raise ValueError("Invalid merchant scope.")

@@ -36,7 +36,7 @@ def app(database, config=None):
 
 class BrowserProxyTest(unittest.TestCase):
     def test_exact_replay_and_failed_callback_recover_without_second_payment(self):
-        """A failed delivery and service restart must preserve the verified receipt and its one execution."""
+        """Accept Shopify's cart entry and preserve its one execution across callback failure and restart."""
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "attempts.db"
             with TestClient(app(database)) as client:
@@ -49,7 +49,7 @@ class BrowserProxyTest(unittest.TestCase):
             callbacks = []
             payment_id = "bpp_fixture_1"
             payload = {
-                "paymentId": payment_id, "checkoutUrl": f"https://{SHOP}/checkouts/cn/testtoken/en-us",
+                "paymentId": payment_id, "checkoutUrl": f"https://{SHOP}/cart/c/testtoken?key=fixture",
                 "expectedAmountMinor": 1234, "currency": "USD", "allowedHosts": [SHOP],
                 "buyerProfile": {"email": "wallet-test@example.com", "shippingAddress": ADDRESS, "billingAddress": ADDRESS},
                 "cardholderName": None, "redeem": {
@@ -115,8 +115,15 @@ class BrowserProxyTest(unittest.TestCase):
                 with TestClient(app(database, config)) as client:
                     self.assertEqual(client.post(PUSH, json=payload, headers=headers).status_code, 202)
                     self.assertTrue(delivered.wait(6))
+                    duplicate_id = "bpp_fixture_2"
+                    native = {**payload, "paymentId": duplicate_id,
+                              "checkoutUrl": f"https://{SHOP}/checkouts/cn/testtoken/en-us",
+                              "callbackUrl": f"{WALLET}{PUSH}/{duplicate_id}/finalize"}
+                    duplicate = client.post(PUSH, json=native, headers={**headers, "Idempotency-Key": duplicate_id})
+                    self.assertEqual(duplicate.status_code, 409)
 
             self.assertEqual(len(dispatched), 1)
+            self.assertEqual(dispatched[0]["checkout_url"], payload["checkoutUrl"])
             self.assertEqual(dispatched[0]["redeem_url"], payload["redeem"]["url"])
             self.assertNotIn(S2S, json.dumps(dispatched))
             self.assertEqual(callbacks, [(payload["callbackUrl"], f"Bearer {S2S}", expected_callback)] * 2)

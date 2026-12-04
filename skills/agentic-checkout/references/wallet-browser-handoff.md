@@ -1,6 +1,6 @@
 # FluxA Wallet Browser Proxy v2
 
-Wallet 发起并管理已授权的 VIC 支付。Browser Proxy 在 E2B 浏览器内执行 Shopify 网页结账。开发商户使用 Shopify 原生 `/checkouts/…` 页面。支持 `*.myshopify.com` 和部署方配置的 Shopify 自定义结账域名。
+Wallet 发起并管理已授权的 VIC 支付。Browser Proxy 在 E2B 浏览器内执行 Shopify 网页结账。优先传入 Shopify Storefront API 返回的 `checkoutUrl`（`/cart/c/…`，保留查询参数）。E2B 打开链接后绑定同一商户的原生结账会话。服务也接受可在新浏览器直接使用的原生 `/checkouts/…` 链接。支持 `*.myshopify.com` 和部署方配置的 Shopify 自定义结账域名。
 
 ## QA 配置
 
