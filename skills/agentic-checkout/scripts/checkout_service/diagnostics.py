@@ -53,6 +53,7 @@ class Stage(StrEnum):
     CHECKOUT_POST_RESPONSE = "checkout_post_response"
     CHECKOUT_POST_FAILED = "checkout_post_failed"
     COMPLETION_IN_PROGRESS = "completion_in_progress"
+    RECEIPT_WAIT_EXTENDED = "receipt_wait_extended"
     THANK_YOU_REACHED = "thank_you_reached"
     CHECKOUT_ROUTE_LEFT = "checkout_route_left"
     MERCHANT_RECEIPT = "merchant_receipt"

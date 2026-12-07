@@ -18,7 +18,7 @@ from shopify.security import looks_like_security_verification
 
 from .buyer import Guest, approved_groups, shipping_matches, shipping_method
 from .contract import (
-    ORDER_ID, RECEIPT_PATH, RECEIPT_TIMEOUT, RESOLVED_STORAGE,
+    ORDER_ID, RECEIPT_PATH, RECEIPT_TIMEOUT, RESOLVED_STORAGE, WALLET_RECEIPT_TIMEOUT,
     CheckoutGrant, checkout_identity, checkout_route, uses_test_data, validate_approval,
 )
 from .diagnostics import Record, Stage, no_trace, observe_payment_requests
@@ -46,9 +46,11 @@ async def shows_decline(page: Page) -> bool:
 
 async def post_submit(
     page: Page, identity: tuple[str, str], checkout_id: str, approved: Quote, *, watch_for_decline: bool = False,
-    record: Record = no_trace,
+    allow_processing_wait: bool = False, record: Record = no_trace,
 ) -> dict:
     reported = set()
+    delay = 0.3
+    processing_deadline = asyncio.get_running_loop().time() + WALLET_RECEIPT_TIMEOUT
 
     def once(stage):
         if stage not in reported:
@@ -56,7 +58,7 @@ async def post_submit(
             record(stage)
 
     try:
-        async with asyncio.timeout(RECEIPT_TIMEOUT):
+        async with asyncio.timeout(RECEIPT_TIMEOUT) as receipt_window:
             while True:
                 route = current_route(page)
                 if route and route[:2] == identity:
@@ -78,6 +80,10 @@ async def post_submit(
                     if state is None:
                         once(Stage.RECEIPT_UNAVAILABLE)
                     if state and state.get("id") == checkout_id and state.get("status") == "complete_in_progress":
+                        if allow_processing_wait and Stage.COMPLETION_IN_PROGRESS not in reported:
+                            receipt_window.reschedule(processing_deadline)
+                            record(Stage.RECEIPT_WAIT_EXTENDED)
+                            delay = 1.0
                         once(Stage.COMPLETION_IN_PROGRESS)
                     elif watch_for_decline and at_checkout(page, identity):
                         try:
@@ -93,7 +99,9 @@ async def post_submit(
                                 return {"status": "payment_failed"}
                 else:
                     once(Stage.CHECKOUT_ROUTE_LEFT)
-                await asyncio.sleep(0.3)
+                await asyncio.sleep(delay)
+                if delay >= 1:
+                    delay = min(delay * 2, 5)
     except TimeoutError:
         record(Stage.MERCHANT_RECEIPT_TIMEOUT)
     except Error:
@@ -456,9 +464,10 @@ async def submit_prepared(page: Page, grant: CheckoutGrant, prepared: PreparedCh
     identity = checkout_identity(grant.checkout_url)
     approved = Quote(grant.items, grant.currency, grant.total_minor_units)
 
-    async def observe(*, watch_for_decline=False):
+    async def observe(*, watch_for_decline=False, payment_attempted=False):
         return await post_submit(page, identity, prepared.checkout_id, approved,
-                                 watch_for_decline=watch_for_decline, record=record)
+                                 watch_for_decline=watch_for_decline,
+                                 allow_processing_wait=prepared.live_card and payment_attempted, record=record)
 
     try:
         watch_for_decline = await click_approved(page, grant, identity, approved, prepared, prepared.button,
@@ -466,7 +475,7 @@ async def submit_prepared(page: Page, grant: CheckoutGrant, prepared: PreparedCh
     except CheckoutStopped as exc:
         return {"status": str(exc)}
     except Error:
-        return await observe()
+        return await observe(payment_attempted=prepared.kind == "pay")
     except (AttributeError, KeyError, TypeError, ValueError):
         return {"status": "checkout_not_ready"}
 
@@ -499,10 +508,10 @@ async def submit_prepared(page: Page, grant: CheckoutGrant, prepared: PreparedCh
         except CheckoutStopped as exc:
             return {"status": str(exc)}
         except Error:
-            return await observe()
+            return await observe(payment_attempted=True)
         except (AttributeError, KeyError, TypeError, ValueError):
             return {"status": "checkout_not_ready"}
-    return await observe(watch_for_decline=watch_for_decline)
+    return await observe(watch_for_decline=watch_for_decline, payment_attempted=True)
 
 
 async def main(payload: dict) -> dict:

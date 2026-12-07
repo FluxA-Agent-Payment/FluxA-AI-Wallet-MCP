@@ -25,6 +25,7 @@ WORKER_TIMEOUT = 110
 SANDBOX_TIMEOUT = 180
 ATTEMPT_TIMEOUT = 165
 RECEIPT_TIMEOUT = 25
+WALLET_RECEIPT_TIMEOUT = 60
 RECEIPT_PATH = "/tmp/fluxa-checkout-result.json"
 PURCHASE_QUOTE_PATH = "/tmp/fluxa-purchase-quote.json"
 PURCHASE_SELECTION_PATH = "/tmp/fluxa-purchase-selection.json"

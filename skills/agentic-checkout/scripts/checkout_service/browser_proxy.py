@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .api import close_sandbox, open_sandbox, start_worker
 from .attempts import UNKNOWN, checkout_digest
-from .contract import ORDER_ID, PCI_HOST, RECEIPT_PATH, RECEIPT_TIMEOUT, WALLET_PUSH_MODE, WORKER_TIMEOUT
+from .contract import ORDER_ID, PCI_HOST, RECEIPT_PATH, WALLET_PUSH_MODE, WALLET_RECEIPT_TIMEOUT, WORKER_TIMEOUT
 from .contract import checkout_entry_host, checkout_identity, is_hostname
 from .diagnostics import TRACE_PATH, Stage, event, safe_events
 from .vault_redeem import expiry_seconds, validate_redeem_url
@@ -402,7 +402,8 @@ def mount_browser_proxy(app, proxy):
             "currency": payment.currency, "expires_at": expires_at, "redeem_url": payment.redeem.url, "vault_host": vault_host,
         }
         fingerprint = sha256(json.dumps(payment.model_dump(), sort_keys=True).encode()).hexdigest()
-        deadline = expires_at + RECEIPT_TIMEOUT + 5
+        # Wallet's pre-submit budget plus the longest read-only receipt wait fits in the E2B lease.
+        deadline = expires_at + WALLET_RECEIPT_TIMEOUT + 5
         created = proxy.accept(payment.paymentId, fingerprint, checkout_digest(checkout_token), payment.expectedAmountMinor, deadline)
         if created:
             proxy.record(payment.paymentId, Stage.ACCEPTED, 202)

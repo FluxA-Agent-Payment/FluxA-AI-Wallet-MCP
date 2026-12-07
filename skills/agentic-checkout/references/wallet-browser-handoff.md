@@ -34,6 +34,8 @@ ORDER BY at_ms, id;
 
 `pay_click_returned` 表示 Playwright 完成了点击。`checkout_post_sent` 和 `checkout_post_response` 表示提交窗口内观察到的同站 Shopify 结账请求及 HTTP 响应。确认下单以同一结账的 `merchant_receipt` 和订单 ID 为准。`merchant_receipt_timeout` 表示浏览器等不到匹配的商户回执，`host_receipt_timeout` 表示服务等不到 E2B 的终态文件。Wallet 回调字段沿用现有接口。部署时同步更新服务镜像和固定版本的 E2B 模板。
 
+Wallet 付款提交后的默认回执等待为 25 秒。Shopify 在窗口内返回同一结账的 `complete_in_progress` 时，记录 `receipt_wait_extended`，从开始观察起最多等待 60 秒。持续处理期间只查询结账状态，付款提交只执行一次。 [Shopify Checkout WebMCP](https://shopify.dev/docs/agents/carts-and-checkout/checkout-webmcp#complete_checkout)
+
 ## QA 验收
 
 先核对公网入口的 S2S 鉴权和错误负载拦截。由 Wallet 使用获批测试买家、测试 Mandate 和兼容的 Shopify 收单路径发起一笔，核对 Wallet 的 `markedSpent`、Shopify 订单和实付金额。另用低于页面总额的授权限额确认未兑换、未下单，并核对重复推单及回调对账行为。

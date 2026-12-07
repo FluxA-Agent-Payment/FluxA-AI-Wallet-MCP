@@ -108,8 +108,11 @@ PURCHASE_REVIEW_CASES = {"purchase_review_steps", "live_review_steps"}
 LIVE_RECEIPT_CASES = {
     "live_receipt_in_place": ({"status": "submitted", "order_id": ORDER_ID, "actual_amount_minor": 1234},
                               "merchant_receipt"),
+    "live_receipt_delayed": ({"status": "submitted", "order_id": ORDER_ID, "actual_amount_minor": 1234},
+                             "merchant_receipt"),
     "live_receipt_mismatch": ({"status": "reconciliation_required", "actual_amount_minor": 1234}, "receipt_mismatch"),
-    "live_receipt_missing": ({"status": "reconciliation_required", "actual_amount_minor": 1234}, "merchant_receipt_timeout"),
+    "live_receipt_unbound": ({"status": "reconciliation_required", "actual_amount_minor": 1234}, "merchant_receipt_timeout"),
+    "live_receipt_pending": ({"status": "reconciliation_required", "actual_amount_minor": 1234}, "merchant_receipt_timeout"),
 }
 PURCHASE_CASES = {"purchase_approved", "purchase_repriced", *PURCHASE_REVIEW_CASES, *DELIVERY_CHOICE_CASES,
                   *LIVE_PURCHASE_CASES, *LIVE_RECEIPT_CASES}
@@ -371,13 +374,23 @@ def review_document(scenario):
 
 class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_wallet_recognizes_bound_receipt_without_redirect_and_explains_unknown_outcomes(self):
-        """A fixture merchant POST separates a same-page receipt, mismatched receipt, and receipt deadline."""
+        """Confirm late bound receipts, reject mismatches and give unrelated checkouts no extra wait."""
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(args=["--enable-features=WebMCP"])
             try:
                 for scenario, (outcome, _) in LIVE_RECEIPT_CASES.items():
-                    with self.subTest(scenario=scenario):
-                        await self.run_scenario(browser, scenario, outcome)
+                    if scenario != "live_receipt_pending":
+                        with self.subTest(scenario=scenario):
+                            await self.run_scenario(browser, scenario, outcome)
+            finally:
+                await browser.close()
+
+    async def test_wallet_pending_receipt_expires_without_resubmitting(self):
+        """A merchant that remains pending yields one submission and a worker reconciliation receipt."""
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(args=["--enable-features=WebMCP"])
+            try:
+                await self.run_scenario(browser, "live_receipt_pending", LIVE_RECEIPT_CASES["live_receipt_pending"][0])
             finally:
                 await browser.close()
 
@@ -554,16 +567,23 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
                     await route.fulfill(content_type="text/html", body=checkout_document(scenario))
             elif request.url in {f"{CHECKOUT_URL}/thank-you", f"{CHECKOUT_URL}?completed=1"}:
                 receipt = {**QUOTE, "status": "completed", "order": {"id": ORDER_ID}}
+                completion = ""
                 if scenario in {"no_receipt", "live_receipt_mismatch"}:
                     receipt = {**receipt, "totals": [{"type": "total", "amount": 999}]}
-                elif scenario == "live_receipt_missing":
+                elif scenario == "live_receipt_unbound":
+                    receipt = {**QUOTE, "id": "gid://shopify/Checkout/other", "status": "complete_in_progress"}
+                elif scenario in {"live_receipt_delayed", "live_receipt_pending"}:
+                    if scenario == "live_receipt_delayed":
+                        completion = f"setTimeout(() => checkout = {json.dumps(receipt)}, 28000);"
                     receipt = {**QUOTE, "status": "complete_in_progress"}
                 await route.fulfill(content_type="text/html", body=f"""
-                    <h1>Thank you</h1>
+                    <h1>Checkout status</h1>
                     <script>
+                    let checkout = {json.dumps(receipt)};
+                    {completion}
                     document.modelContext.registerTool({{
                       name: "get_checkout", description: "Order receipt", inputSchema: {{type: "object"}},
-                      execute: () => ({json.dumps(receipt)}),
+                      execute: () => checkout,
                     }});
                     </script>
                 """)
@@ -669,6 +689,8 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue({"card_verified", "pay_click_started", "checkout_post_sent",
                                      "checkout_post_response", LIVE_RECEIPT_CASES[scenario][1]} <= stages, trace.events)
                     self.assertEqual(merchant_posts, [f"{CHECKOUT_URL}/complete"])
+                    self.assertEqual("receipt_wait_extended" in stages,
+                                     scenario in {"live_receipt_delayed", "live_receipt_pending"})
                     self.assertNotIn(REDEEM_URL, json.dumps(trace.events))
                     self.assertNotIn("0009876543212345", json.dumps(trace.events))
                     return
