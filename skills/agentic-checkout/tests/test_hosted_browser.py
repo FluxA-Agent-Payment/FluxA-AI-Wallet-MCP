@@ -13,6 +13,7 @@ import httpx
 from playwright.async_api import async_playwright
 
 from checkout_service.contract import CheckoutGrant
+from checkout_service.diagnostics import CheckoutTrace
 from checkout_service.preview import run_preview
 from checkout_service.purchase_worker import run_purchase, run_wallet_checkout
 from checkout_service.worker import run_checkout
@@ -104,7 +105,14 @@ LIVE_PURCHASE_CASES = {
     "live_wallet_unsupported_code": {"status": "aborted", "failure_code": "DAVV_INVALID"},
 }
 PURCHASE_REVIEW_CASES = {"purchase_review_steps", "live_review_steps"}
-PURCHASE_CASES = {"purchase_approved", "purchase_repriced", *PURCHASE_REVIEW_CASES, *DELIVERY_CHOICE_CASES, *LIVE_PURCHASE_CASES}
+LIVE_RECEIPT_CASES = {
+    "live_receipt_in_place": ({"status": "submitted", "order_id": ORDER_ID, "actual_amount_minor": 1234},
+                              "merchant_receipt"),
+    "live_receipt_mismatch": ({"status": "reconciliation_required", "actual_amount_minor": 1234}, "receipt_mismatch"),
+    "live_receipt_missing": ({"status": "reconciliation_required", "actual_amount_minor": 1234}, "merchant_receipt_timeout"),
+}
+PURCHASE_CASES = {"purchase_approved", "purchase_repriced", *PURCHASE_REVIEW_CASES, *DELIVERY_CHOICE_CASES,
+                  *LIVE_PURCHASE_CASES, *LIVE_RECEIPT_CASES}
 
 
 def checkout_document(scenario):
@@ -362,6 +370,17 @@ def review_document(scenario):
 
 
 class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
+    async def test_wallet_recognizes_bound_receipt_without_redirect_and_explains_unknown_outcomes(self):
+        """A fixture merchant POST separates a same-page receipt, mismatched receipt, and receipt deadline."""
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(args=["--enable-features=WebMCP"])
+            try:
+                for scenario, (outcome, _) in LIVE_RECEIPT_CASES.items():
+                    with self.subTest(scenario=scenario):
+                        await self.run_scenario(browser, scenario, outcome)
+            finally:
+                await browser.close()
+
     async def test_live_card_requires_current_approval_and_trusted_pci_form(self):
         """An over-ceiling checkout cannot redeem, and only verified Shopify controls receive a valid credential."""
         async with async_playwright() as playwright:
@@ -508,6 +527,8 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
                 submitted.append(dict(parse_qsl(request.post_data or "")))
                 card_at_submit.append(card_inputs.copy())
                 suffix = {"decline": "?declined=1", "stale_decline": "?processing=1"}.get(scenario, "/thank-you")
+                if scenario in LIVE_RECEIPT_CASES:
+                    suffix = "?completed=1"
                 destination = f"{CHECKOUT_URL}{suffix}"
                 await route.fulfill(
                     content_type="text/html",
@@ -531,10 +552,12 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
                     await route.fulfill(status=302, headers={"location": escape_url})
                 else:
                     await route.fulfill(content_type="text/html", body=checkout_document(scenario))
-            elif request.url == f"{CHECKOUT_URL}/thank-you":
+            elif request.url in {f"{CHECKOUT_URL}/thank-you", f"{CHECKOUT_URL}?completed=1"}:
                 receipt = {**QUOTE, "status": "completed", "order": {"id": ORDER_ID}}
-                if scenario == "no_receipt":
+                if scenario in {"no_receipt", "live_receipt_mismatch"}:
                     receipt = {**receipt, "totals": [{"type": "total", "amount": 999}]}
+                elif scenario == "live_receipt_missing":
+                    receipt = {**QUOTE, "status": "complete_in_progress"}
                 await route.fulfill(content_type="text/html", body=f"""
                     <h1>Thank you</h1>
                     <script>
@@ -589,7 +612,7 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
                 }
                 if scenario in PURCHASE_REVIEW_CASES:
                     payload["shipping_options"] = {"shipment_1": {"selected_option_id": "standard"}}
-                live = scenario in LIVE_PURCHASE_CASES
+                live = scenario in LIVE_PURCHASE_CASES or scenario in LIVE_RECEIPT_CASES
 
                 async def read_next():
                     self.assertEqual(len(quotes), 1)
@@ -631,15 +654,24 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
                         expires_at=time.time() + (-1 if scenario == "live_wallet_expired" else 110),
                     )
                     payload.pop("items")
+                    trace = CheckoutTrace(lambda _: None)
                     with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", redeem):
-                        result = await run_wallet_checkout(page, payload)
+                        result = await run_wallet_checkout(page, payload, record=trace)
                     if scenario in {"live_wallet_over_ceiling", "live_wallet_wrong_currency", "live_wallet_expired"}:
                         self.assertEqual(vault_requests, [])
                     else:
                         self.assertEqual(vault_requests, [("POST", REDEEM_URL, None, b"")])
                 else:
                     result = await run_purchase(page, payload, quotes.append, read_next, publish_selection=selections.append)
-                self.assertEqual(result, expected_result)
+                self.assertEqual(result, expected_result, trace.events if live else None)
+                if scenario in LIVE_RECEIPT_CASES:
+                    stages = {stage for stage, _, _ in trace.events}
+                    self.assertTrue({"card_verified", "pay_click_started", "checkout_post_sent",
+                                     "checkout_post_response", LIVE_RECEIPT_CASES[scenario][1]} <= stages, trace.events)
+                    self.assertEqual(merchant_posts, [f"{CHECKOUT_URL}/complete"])
+                    self.assertNotIn(REDEEM_URL, json.dumps(trace.events))
+                    self.assertNotIn("0009876543212345", json.dumps(trace.events))
+                    return
                 if scenario == "purchase_delivery_required":
                     self.assertEqual(selections, [{"status": "approval_expired"}])
                 if scenario == "purchase_delivery_changed":

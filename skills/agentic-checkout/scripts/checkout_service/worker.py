@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.async_api import Error, Locator, Page, async_playwright
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from shopify.runtime import build_sensitive_data, normalize_profile
 from shopify.security import looks_like_security_verification
@@ -20,6 +21,7 @@ from .contract import (
     ORDER_ID, RECEIPT_PATH, RECEIPT_TIMEOUT, RESOLVED_STORAGE,
     CheckoutGrant, checkout_identity, checkout_route, uses_test_data, validate_approval,
 )
+from .diagnostics import Record, Stage, no_trace, observe_payment_requests
 from .observation import (
     Quote, checkout_step, current_route, navigate_shopify_checkout, read_quote, read_shopify_checkout, read_total,
     total_rows, totals_binding, update_shopify_checkout,
@@ -44,11 +46,22 @@ async def shows_decline(page: Page) -> bool:
 
 async def post_submit(
     page: Page, identity: tuple[str, str], checkout_id: str, approved: Quote, *, watch_for_decline: bool = False,
+    record: Record = no_trace,
 ) -> dict:
+    reported = set()
+
+    def once(stage):
+        if stage not in reported:
+            reported.add(stage)
+            record(stage)
+
     try:
         async with asyncio.timeout(RECEIPT_TIMEOUT):
             while True:
-                if current_route(page) == (*identity, "thank-you"):
+                route = current_route(page)
+                if route and route[:2] == identity:
+                    if route[2] == "thank-you":
+                        once(Stage.THANK_YOU_REACHED)
                     state, _ = await read_shopify_checkout(page)
                     order = state.get("order") if state else None
                     order_id = order.get("id") if isinstance(order, dict) else None
@@ -58,14 +71,34 @@ async def post_submit(
                             and read_total(state) == (approved.currency, approved.total)
                             and isinstance(order_id, str) and ORDER_ID.fullmatch(order_id)
                         ):
+                            record(Stage.MERCHANT_RECEIPT)
                             return {"status": "submitted", "order_id": order_id}
+                        record(Stage.RECEIPT_MISMATCH)
                         return {"status": "reconciliation_required"}
-                elif watch_for_decline and at_checkout(page, identity) and await shows_decline(page):
-                    if at_checkout(page, identity):
-                        return {"status": "payment_failed"}
+                    if state is None:
+                        once(Stage.RECEIPT_UNAVAILABLE)
+                    if state and state.get("id") == checkout_id and state.get("status") == "complete_in_progress":
+                        once(Stage.COMPLETION_IN_PROGRESS)
+                    elif watch_for_decline and at_checkout(page, identity):
+                        try:
+                            declined = await shows_decline(page)
+                        except Error:
+                            # A navigation can replace the document between reading state and alerts.
+                            once(Stage.RECEIPT_READ_ERROR)
+                            if page.is_closed():
+                                break
+                        else:
+                            if declined and at_checkout(page, identity):
+                                record(Stage.MERCHANT_DECLINE)
+                                return {"status": "payment_failed"}
+                else:
+                    once(Stage.CHECKOUT_ROUTE_LEFT)
                 await asyncio.sleep(0.3)
-    except (Error, TimeoutError):
-        return {"status": "reconciliation_required"}
+    except TimeoutError:
+        record(Stage.MERCHANT_RECEIPT_TIMEOUT)
+    except Error:
+        record(Stage.RECEIPT_READ_ERROR)
+    return {"status": "reconciliation_required"}
 
 
 class CheckoutStopped(Exception):
@@ -378,19 +411,37 @@ async def check_payment_snapshot(
 
 async def click_approved(
     page: Page, grant: CheckoutGrant, identity: tuple[str, str], approved: Quote,
-    prepared: PreparedCheckout, button: Locator, *, review: bool,
+    prepared: PreparedCheckout, button: Locator, *, review: bool, record: Record,
 ) -> bool:
+    review_click = not review and prepared.kind == "review"
+    record(Stage.SUBMIT_CHECK_STARTED)
     try:
         handle = await button.element_handle(timeout=1_000)
         watch_for_decline = (review or prepared.kind == "pay") and not await shows_decline(page)
     except Error as exc:
+        record(Stage.SUBMIT_CHECK_ERROR)
         raise CheckoutStopped("unsupported_checkout") from exc
-    await check_payment_snapshot(page, grant, identity, approved, prepared, review=review)
+    try:
+        await check_payment_snapshot(page, grant, identity, approved, prepared, review=review)
+    except Error as exc:
+        record(Stage.SUBMIT_CHECK_ERROR)
+        raise CheckoutStopped("checkout_not_ready") from exc
     timeout = min(1_000, int((grant.expires_at - time.time()) * 1_000))
     if timeout <= 0:
         raise CheckoutStopped("approval_expired")
     # A pinned handle avoids resolving the submit control again in a replacement document.
-    await handle.click(timeout=timeout, no_wait_after=True)
+    if not review_click and record is not no_trace:
+        observe_payment_requests(page, identity[0], record)
+    record(Stage.REVIEW_CLICK_STARTED if review_click else Stage.PAY_CLICK_STARTED)
+    try:
+        await handle.click(timeout=timeout, no_wait_after=True)
+    except PlaywrightTimeoutError:
+        record(Stage.REVIEW_CLICK_TIMEOUT if review_click else Stage.PAY_CLICK_TIMEOUT)
+        raise
+    except Error:
+        record(Stage.REVIEW_CLICK_ERROR if review_click else Stage.PAY_CLICK_ERROR)
+        raise
+    record(Stage.REVIEW_CLICK_RETURNED if review_click else Stage.PAY_CLICK_RETURNED)
     return watch_for_decline
 
 
@@ -401,28 +452,40 @@ async def run_checkout(page: Page, grant: CheckoutGrant, profile: dict, gateway:
     return await submit_prepared(page, grant, prepared)
 
 
-async def submit_prepared(page: Page, grant: CheckoutGrant, prepared: PreparedCheckout) -> dict:
+async def submit_prepared(page: Page, grant: CheckoutGrant, prepared: PreparedCheckout, *, record: Record = no_trace) -> dict:
     identity = checkout_identity(grant.checkout_url)
     approved = Quote(grant.items, grant.currency, grant.total_minor_units)
+
+    async def observe(*, watch_for_decline=False):
+        return await post_submit(page, identity, prepared.checkout_id, approved,
+                                 watch_for_decline=watch_for_decline, record=record)
+
     try:
-        watch_for_decline = await click_approved(page, grant, identity, approved, prepared, prepared.button, review=False)
+        watch_for_decline = await click_approved(page, grant, identity, approved, prepared, prepared.button,
+                                                review=False, record=record)
     except CheckoutStopped as exc:
         return {"status": str(exc)}
     except Error:
-        return await post_submit(page, identity, prepared.checkout_id, approved)
+        return await observe()
     except (AttributeError, KeyError, TypeError, ValueError):
         return {"status": "checkout_not_ready"}
 
     if prepared.kind == "review":
         try:
             await page.wait_for_url(lambda url: left_payment(url, prepared.route), timeout=10_000)
+        except PlaywrightTimeoutError:
+            record(Stage.REVIEW_NAVIGATION_TIMEOUT)
+            return await observe()
         except Error:
-            return await post_submit(page, identity, prepared.checkout_id, approved)
+            record(Stage.REVIEW_NAVIGATION_ERROR)
+            return await observe()
         route = current_route(page)
         if route != (*identity, "review"):
             if route == (*identity, "thank-you"):
-                return await post_submit(page, identity, prepared.checkout_id, approved)
+                return await observe()
+            record(Stage.REVIEW_UNEXPECTED_ROUTE)
             return {"status": "reconciliation_required"}
+        record(Stage.REVIEW_REACHED)
         try:
             await check_payment_snapshot(page, grant, identity, approved, prepared, review=True)
             button = await reviewed_payment(page, approved)
@@ -431,14 +494,15 @@ async def submit_prepared(page: Page, grant: CheckoutGrant, prepared: PreparedCh
         except (AttributeError, Error, KeyError, TypeError, ValueError):
             return {"status": "checkout_not_ready"}
         try:
-            watch_for_decline = await click_approved(page, grant, identity, approved, prepared, button, review=True)
+            watch_for_decline = await click_approved(page, grant, identity, approved, prepared, button,
+                                                    review=True, record=record)
         except CheckoutStopped as exc:
             return {"status": str(exc)}
         except Error:
-            return await post_submit(page, identity, prepared.checkout_id, approved)
+            return await observe()
         except (AttributeError, KeyError, TypeError, ValueError):
             return {"status": "checkout_not_ready"}
-    return await post_submit(page, identity, prepared.checkout_id, approved, watch_for_decline=watch_for_decline)
+    return await observe(watch_for_decline=watch_for_decline)
 
 
 async def main(payload: dict) -> dict:

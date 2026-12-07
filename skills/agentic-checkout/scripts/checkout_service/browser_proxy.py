@@ -7,6 +7,7 @@ import logging
 import re
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Annotated, Literal
@@ -22,12 +23,14 @@ from .api import close_sandbox, open_sandbox, start_worker
 from .attempts import UNKNOWN, checkout_digest
 from .contract import ORDER_ID, PCI_HOST, RECEIPT_PATH, RECEIPT_TIMEOUT, WALLET_PUSH_MODE, WORKER_TIMEOUT
 from .contract import checkout_entry_host, checkout_identity, is_hostname
+from .diagnostics import TRACE_PATH, Stage, event, safe_events
 from .vault_redeem import expiry_seconds, validate_redeem_url
 
 LOGGER = logging.getLogger(__name__)
 PUSH_PATH = "/v1/browser-proxy/payments"
 MAX_BODY = 32 * 1024
 MAX_RUNNING = 4
+PAYMENT_ID = r"^bpp_[A-Za-z0-9_-]{1,123}$"
 SHOPIFY_HOSTS = (PCI_HOST, "cdn.shopify.com", "checkout.shopify.com", "shop.app")
 Text = Annotated[str, Field(max_length=240)]
 Country = Annotated[str, Field(pattern=r"^[A-Z]{2}$")]
@@ -77,7 +80,7 @@ class Capability(Input):
 
 
 class Payment(Input):
-    paymentId: Annotated[str, Field(pattern=r"^bpp_[A-Za-z0-9_-]{1,123}$")]
+    paymentId: Annotated[str, Field(pattern=PAYMENT_ID)]
     checkoutUrl: Annotated[str, Field(max_length=2048)]
     expectedAmountMinor: MinorUnits
     currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
@@ -148,6 +151,36 @@ class BrowserProxy:
                 ceiling INTEGER NOT NULL, deadline REAL NOT NULL, sandbox_id TEXT,
                 result TEXT, callback_at REAL, deliveries INTEGER NOT NULL DEFAULT 0
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS browser_proxy_events (
+                id INTEGER PRIMARY KEY, payment_id TEXT NOT NULL, stage TEXT NOT NULL,
+                at_ms INTEGER NOT NULL, http_status INTEGER, worker_sequence INTEGER,
+                UNIQUE(payment_id, worker_sequence)
+            )""")
+
+    def save_events(self, payment_id, rows):
+        try:
+            with closing(sqlite3.connect(self.attempts.path, timeout=0.1)) as db, db:
+                db.executemany("""INSERT OR IGNORE INTO browser_proxy_events
+                    (payment_id, stage, at_ms, http_status, worker_sequence) VALUES (?,?,?,?,?)""", rows)
+        except sqlite3.Error:
+            LOGGER.warning("Browser Proxy diagnostics could not be saved for %s.", payment_id)
+            return False
+        return True
+
+    def record(self, payment_id, stage, http_status=None):
+        self.save_events(payment_id, [(payment_id, *event(stage, http_status), None)])
+
+    def collect_worker_events(self, payment_id, sandbox, saved):
+        try:
+            payload = json.loads(sandbox.files.read(TRACE_PATH, request_timeout=1))
+            events = safe_events(payload.get("events")) if isinstance(payload, dict) else []
+        except Exception:
+            return saved
+        if len(events) > saved:
+            rows = [(payment_id, *entry, index) for index, entry in enumerate(events[saved:], start=saved)]
+            if self.save_events(payment_id, rows):
+                return len(events)
+        return saved
 
     def accept(self, payment_id, fingerprint, digest, ceiling, deadline):
         with self.attempts.connection() as db:
@@ -173,13 +206,25 @@ class BrowserProxy:
                        checkout_digest=CASE WHEN ? THEN NULL ELSE checkout_digest END WHERE id=? AND result IS NULL""",
                        (json.dumps(result), result["outcome"] in {"aborted", "payment_failed"}, payment_id))
 
-    def wait_receipt(self, sandbox, deadline, ceiling):
-        while time.time() < deadline:
+    def wait_receipt(self, payment_id, sandbox, deadline, ceiling):
+        saved = 0
+        next_collection = 0
+        while True:
             result = receipt(sandbox, ceiling)
+            remaining = deadline - time.time()
+            if result or remaining <= 0 or time.monotonic() >= next_collection:
+                saved = self.collect_worker_events(payment_id, sandbox, saved)
+                next_collection = time.monotonic() + 2
             if result:
                 return result
-            time.sleep(0.5)
-        return receipt(sandbox, ceiling) or failure(UNKNOWN, "SUBMIT_TIMEOUT")
+            if remaining <= 0:
+                result = receipt(sandbox, ceiling)
+                if result:
+                    self.collect_worker_events(payment_id, sandbox, saved)
+                    return result
+                self.record(payment_id, Stage.HOST_RECEIPT_TIMEOUT)
+                return failure(UNKNOWN, "SUBMIT_TIMEOUT")
+            time.sleep(min(0.5, remaining))
 
     def execute(self, payment_id, payload, deadline):
         sandbox = None
@@ -188,6 +233,7 @@ class BrowserProxy:
             sandbox_key = "wallet-" + sha256(payment_id.encode()).hexdigest()
             sandbox = open_sandbox(self.template, self.digest, (payload["checkout_host"], payload["vault_host"], *SHOPIFY_HOSTS),
                                    sandbox_key, expires_at=payload["expires_at"])
+            self.record(payment_id, Stage.SANDBOX_STARTED)
             worker = start_worker(sandbox, "purchase_worker", max(1, int(deadline - time.time())))
             if time.time() >= payload["expires_at"]:
                 result = failure("aborted", "REDEEM_EXPIRED")
@@ -203,13 +249,16 @@ class BrowserProxy:
             try:
                 worker.send_stdin(json.dumps(payload) + "\n", request_timeout=8)
             except Exception:
-                pass
-            result = self.wait_receipt(sandbox, deadline, payload["expected_amount_minor"])
+                self.record(payment_id, Stage.WORKER_DISPATCH_UNCONFIRMED)
+            else:
+                self.record(payment_id, Stage.WORKER_DISPATCHED)
+            result = self.wait_receipt(payment_id, sandbox, deadline, payload["expected_amount_minor"])
         except Exception:
-            LOGGER.warning("Browser Proxy execution interrupted.")
+            self.record(payment_id, Stage.SANDBOX_ERROR)
         finally:
             if result:
                 self.finish(payment_id, result)
+                self.record(payment_id, Stage.FINISHED)
             if sandbox:
                 close_sandbox(sandbox)
 
@@ -217,6 +266,7 @@ class BrowserProxy:
         sandbox = None
         result = failure(UNKNOWN, "SUBMIT_TIMEOUT")
         try:
+            self.record(row["id"], Stage.RECOVERY)
             while time.time() < row["deadline"]:
                 try:
                     sandbox = Sandbox.connect(row["sandbox_id"], request_timeout=3)
@@ -224,9 +274,12 @@ class BrowserProxy:
                 except Exception:
                     time.sleep(1)
             if sandbox:
-                result = self.wait_receipt(sandbox, row["deadline"], row["ceiling"])
+                result = self.wait_receipt(row["id"], sandbox, row["deadline"], row["ceiling"])
+            else:
+                self.record(row["id"], Stage.RECOVERY_UNAVAILABLE)
         finally:
             self.finish(row["id"], result)
+            self.record(row["id"], Stage.FINISHED)
             if sandbox:
                 close_sandbox(sandbox)
 
@@ -251,6 +304,7 @@ class BrowserProxy:
                 self.start(self.recover, row)
             else:
                 self.finish(row["id"], failure("aborted", "BROWSER_INTERRUPTED"))
+                self.record(row["id"], Stage.FINISHED)
 
     async def deliver(self, stop):
         async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
@@ -261,11 +315,13 @@ class BrowserProxy:
                         WHERE callback_at<=? ORDER BY callback_at LIMIT 1""", (time.time(),)).fetchone()
                 if row:
                     delay = min(60, 2 ** min(row["deliveries"], 6))
+                    http_status = None
                     try:
                         result = json.loads(row["result"])
                         async with asyncio.timeout(5):
                             reply = await client.post(self.config.callback(row["id"]), json=result,
                                                       headers={"Authorization": f"Bearer {self.config.token}"})
+                        http_status = reply.status_code
                         if reply.status_code == 200:
                             confirmation = reply.json()
                             if (confirmation.get("status") == "ok" and confirmation.get("paymentId") == row["id"]
@@ -277,6 +333,10 @@ class BrowserProxy:
                     with self.attempts.connection() as db:
                         db.execute("UPDATE browser_proxy_payments SET callback_at=?,deliveries=deliveries+1 WHERE id=?",
                                    (None if delay is None else time.time() + delay, row["id"]))
+                    if delay is None:
+                        self.record(row["id"], Stage.CALLBACK_ACKNOWLEDGED, http_status)
+                    elif not row["deliveries"]:
+                        self.record(row["id"], Stage.CALLBACK_RETRY, http_status)
                     continue
                 try:
                     await asyncio.wait_for(self.wake.wait(), timeout=1)
@@ -297,27 +357,41 @@ def mount_browser_proxy(app, proxy):
             if len(body) + len(chunk) > MAX_BODY:
                 raise HTTPException(413, "Browser Proxy payload is too large.")
             body.extend(chunk)
+        reported_id = request.headers.get("idempotency-key", "")
+        stage = Stage.INVALID_PAYLOAD
         try:
             payment = Payment.model_validate_json(bytes(body))
-            if request.headers.get("idempotency-key") != payment.paymentId:
+            reported_id = payment.paymentId
+            stage = Stage.INVALID_IDEMPOTENCY
+            if request.headers.get("idempotency-key") != reported_id:
                 raise ValueError("Missing payment idempotency binding.")
+            stage = Stage.INVALID_CHECKOUT_URL
             host = checkout_entry_host(payment.checkoutUrl)
             entry_path = urlsplit(payment.checkoutUrl).path
             if entry_path.startswith("/cart/c/"):
                 checkout_token = entry_path.rstrip("/").rsplit("/", 1)[-1]
             else:
                 _, checkout_token = checkout_identity(payment.checkoutUrl)
+            stage = Stage.INVALID_MERCHANT_SCOPE
             if (not all(map(is_hostname, payment.allowedHosts))
                     or not any(host == allowed or host.endswith("." + allowed) for allowed in payment.allowedHosts)):
                 raise ValueError("Invalid merchant scope.")
+            stage = Stage.UNSUPPORTED_MERCHANT
             if not host.endswith(".myshopify.com") and host not in proxy.config.checkout_hosts:
                 raise ValueError("Unsupported merchant host.")
+            stage = Stage.INVALID_VAULT_ORIGIN
             vault_host = urlsplit(payment.redeem.url).netloc
-            if vault_host not in proxy.config.vault_hosts or payment.callbackUrl != proxy.config.callback(payment.paymentId):
-                raise ValueError("Unexpected upstream endpoint.")
+            if vault_host not in proxy.config.vault_hosts:
+                raise ValueError("Unexpected vault origin.")
+            stage = Stage.INVALID_CALLBACK
+            if payment.callbackUrl != proxy.config.callback(payment.paymentId):
+                raise ValueError("Unexpected callback endpoint.")
+            stage = Stage.INVALID_REDEEM
             validate_redeem_url(payment.redeem.url, vault_host)
             expires_at = min(expiry_seconds(payment.redeem.expiresAt), time.time() + WORKER_TIMEOUT)
         except (ValidationError, ValueError, OverflowError):
+            if re.fullmatch(PAYMENT_ID, reported_id):
+                proxy.record(reported_id, stage, 422)
             raise HTTPException(422, "Invalid Browser Proxy payment payload or unsupported checkout.") from None
         profile = payment.buyerProfile.checkout()
         billing = profile["billing"]
@@ -331,6 +405,7 @@ def mount_browser_proxy(app, proxy):
         deadline = expires_at + RECEIPT_TIMEOUT + 5
         created = proxy.accept(payment.paymentId, fingerprint, checkout_digest(checkout_token), payment.expectedAmountMinor, deadline)
         if created:
+            proxy.record(payment.paymentId, Stage.ACCEPTED, 202)
             proxy.start(proxy.execute, payment.paymentId, payload, deadline)
         return JSONResponse({"accepted": True, "paymentId": payment.paymentId}, status_code=202,
                             headers={"Cache-Control": "no-store"})

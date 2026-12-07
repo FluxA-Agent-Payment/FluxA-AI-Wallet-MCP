@@ -19,7 +19,20 @@ Wallet 发起并管理已授权的 VIC 支付。Browser Proxy 在 E2B 浏览器�
 2. E2B 应用买家地址后核对 Shopify 最终金额和币种。超额时回报 `aborted / AMOUNT_EXCEEDED` 及页面实付金额。验价通过后使用 CardVault 提供的 `POST /v1/credential-redeem-sessions/{capability}`，空请求体、无认证头。按 CardVault 的 `data.payment_token`、`exp_month`、`exp_year`、`credential_expires_at` 和 `dynamic_value` 读取凭证。只有类型为 `DAVV` 且安全码为 3 或 4 位数字时才填卡。
 3. Browser Proxy 向 Wallet 的固定 `POST /v1/browser-proxy/payments/{paymentId}/finalize` 回传 `submitted`、`payment_failed`、`aborted` 或 `reconciliation_required`。成功时回传 Shopify 订单 ID 和实测金额。服务持久保存回调结果，超时或上游未确认时按退避策略重发同一结果。提交后未确认的订单沿用原支付 ID 对账。
 
-买家资料和兑换链接仅在当前服务进程和沙箱中使用。数据库仅保存支付 ID、请求摘要、结账摘要、沙箱 ID、时间及脱敏结果。重启后通过原沙箱取回回执，已发出的支付尝试不会重新提交。 [Wallet 推单实现](https://github.com/FluxA-Agent-Payment/FluxA-AI-Wallet-Service/blob/6c041ee44abd296d2e3bc21ec9d5b817dadb8219/backend/services/vic/browserProxyClient.js) · [CardVault 兑换实现](https://github.com/FluxA-Agent-Payment/FluxA-Card-Vault-Service/blob/4fdfce8a996b15a41c93f1b311ef6c95bbb766ee/internal/apisvc/credential_delivery.go#L116-L196)
+买家资料和兑换链接仅在当前服务进程和沙箱中使用。数据库保存支付 ID、请求摘要、结账摘要、沙箱 ID、时间、脱敏结果和诊断事件。重启后通过原沙箱取回回执，已发出的支付尝试不会重新提交。 [Wallet 推单实现](https://github.com/FluxA-Agent-Payment/FluxA-AI-Wallet-Service/blob/6c041ee44abd296d2e3bc21ec9d5b817dadb8219/backend/services/vic/browserProxyClient.js) · [CardVault 兑换实现](https://github.com/FluxA-Agent-Payment/FluxA-Card-Vault-Service/blob/4fdfce8a996b15a41c93f1b311ef6c95bbb766ee/internal/apisvc/credential_delivery.go#L116-L196)
+
+## 提交诊断
+
+在 Browser Proxy 的 SQLite 数据库按支付 ID 查询 `browser_proxy_events`。`at_ms` 是 UTC Unix 时间戳（毫秒），`worker_sequence` 有值时表示 E2B 浏览器事件。服务在等待回执期间同步浏览器事件，沙箱关闭后可继续查询已保存的阶段。事件仅含阶段、时间、序号和可选的 HTTP 状态码。
+
+```sql
+SELECT at_ms, stage, http_status, worker_sequence
+FROM browser_proxy_events
+WHERE payment_id = 'bpp_example'
+ORDER BY at_ms, id;
+```
+
+`pay_click_returned` 表示 Playwright 完成了点击。`checkout_post_sent` 和 `checkout_post_response` 表示提交窗口内观察到的同站 Shopify 结账请求及 HTTP 响应。确认下单以同一结账的 `merchant_receipt` 和订单 ID 为准。`merchant_receipt_timeout` 表示浏览器等不到匹配的商户回执，`host_receipt_timeout` 表示服务等不到 E2B 的终态文件。Wallet 回调字段沿用现有接口。部署时同步更新服务镜像和固定版本的 E2B 模板。
 
 ## QA 验收
 

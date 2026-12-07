@@ -1,8 +1,10 @@
 """Prove Wallet ingress and callback recovery through the public service."""
 
 import json
+import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,6 +17,7 @@ from fastapi.testclient import TestClient
 from checkout_service.api import create_app
 from checkout_service.browser_proxy import ProxyConfig
 from checkout_service.contract import RECEIPT_PATH
+from checkout_service.diagnostics import TRACE_PATH
 from checkout_service.template import SOURCE_MARKER, source_digest
 
 
@@ -36,7 +39,7 @@ def app(database, config=None):
 
 class BrowserProxyTest(unittest.TestCase):
     def test_exact_replay_and_failed_callback_recover_without_second_payment(self):
-        """Accept Shopify's cart entry and preserve its one execution across callback failure and restart."""
+        """Preserve progress and the exact callback across receipt arrival, callback failure and restart."""
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "attempts.db"
             with TestClient(app(database)) as client:
@@ -78,7 +81,12 @@ class BrowserProxyTest(unittest.TestCase):
                 def read(self, path, **_kwargs):
                     if path == SOURCE_MARKER:
                         return source_digest()
-                    if path == RECEIPT_PATH and ready.wait(3):
+                    if path == TRACE_PATH:
+                        events = [["card_verified", 1796634735000, None]]
+                        if ready.is_set():
+                            events.append([payload["redeem"]["url"], 1796634735100, None])
+                        return json.dumps({"events": events})
+                    if path == RECEIPT_PATH and ready.is_set():
                         return json.dumps({"status": "submitted", "order_id": "gid://shopify/Order/1042",
                                            "actual_amount_minor": 1200})
                     raise FileNotFoundError
@@ -110,6 +118,16 @@ class BrowserProxyTest(unittest.TestCase):
                     self.assertFalse(delivery.is_set())
                     conflict = client.post(PUSH, json={**payload, "expectedAmountMinor": 1300}, headers=headers)
                     self.assertEqual(conflict.status_code, 409)
+                    checkpoint = []
+                    deadline = time.monotonic() + 3
+                    while not checkpoint and time.monotonic() < deadline:
+                        with sqlite3.connect(database) as db:
+                            checkpoint = db.execute("""SELECT stage FROM browser_proxy_events
+                                WHERE payment_id=? AND worker_sequence IS NOT NULL""", (payment_id,)).fetchall()
+                        if not checkpoint:
+                            time.sleep(0.05)
+                    self.assertEqual(checkpoint, [("card_verified",)])
+                    self.assertFalse(delivery.is_set())
                     ready.set()
                     self.assertTrue(delivery.wait(5))
                 with TestClient(app(database, config)) as client:
@@ -127,3 +145,9 @@ class BrowserProxyTest(unittest.TestCase):
             self.assertEqual(dispatched[0]["redeem_url"], payload["redeem"]["url"])
             self.assertNotIn(S2S, json.dumps(dispatched))
             self.assertEqual(callbacks, [(payload["callbackUrl"], f"Bearer {S2S}", expected_callback)] * 2)
+            with sqlite3.connect(database) as db:
+                stages = [row[0] for row in db.execute("SELECT stage FROM browser_proxy_events WHERE payment_id=?",
+                                                        (payment_id,))]
+            self.assertTrue({"invalid_callback", "invalid_vault_origin", "accepted", "card_verified",
+                             "callback_retry", "callback_acknowledged"} <= set(stages))
+            self.assertNotIn(payload["redeem"]["url"], stages)

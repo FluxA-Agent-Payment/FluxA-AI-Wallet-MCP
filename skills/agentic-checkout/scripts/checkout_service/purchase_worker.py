@@ -21,6 +21,7 @@ from .contract import (
     CheckoutGrant, checkout_identity,
     uses_test_data, validate_approval, validate_selections,
 )
+from .diagnostics import TRACE_PATH, CheckoutTrace, Record, Stage, no_trace
 from .observation import (
     checkout_step, current_route, navigate_shopify_checkout, read_quote, read_shopify_checkout, total_rows, totals_binding,
 )
@@ -41,6 +42,7 @@ class ShippingChoiceRequired(CheckoutStopped):
 
 async def prepare_quote(
     page: Page, payload: dict, expires_at: float, request_shipping: Callable[[dict], Awaitable[dict]],
+    *, record: Record = no_trace,
 ) -> tuple[dict, CheckoutGrant, PreparedCheckout]:
     profile, items = payload["profile"], payload.get("items")
     wallet_push = payload.get("card_mode") == WALLET_PUSH_MODE
@@ -66,6 +68,7 @@ async def prepare_quote(
         incoming_identity = identity
     if identity != incoming_identity:
         raise CheckoutStopped("checkout_unavailable")
+    record(Stage.CHECKOUT_OPENED)
     text = await page.locator("body").inner_text()
     if looks_like_security_verification(text) or MANUAL.search(text):
         raise CheckoutStopped("manual_verification")
@@ -189,7 +192,7 @@ async def prepare_quote(
     }, grant, prepared
 
 
-async def run_wallet_checkout(page: Page, payload: dict) -> dict:
+async def run_wallet_checkout(page: Page, payload: dict, *, record: Record = no_trace) -> dict:
     """Execute the approved Wallet push against the native Shopify payment page."""
     expires_at = payload["expires_at"]
 
@@ -198,7 +201,7 @@ async def run_wallet_checkout(page: Page, payload: dict) -> dict:
 
     try:
         async with asyncio.timeout(expires_at - time.time()):
-            _, grant, quoted = await prepare_quote(page, payload, expires_at, shipping_required)
+            _, grant, quoted = await prepare_quote(page, payload, expires_at, shipping_required, record=record)
             identity = checkout_identity(grant.checkout_url)
             state, observed = await approved_checkout(page, grant, identity, quoted.checkout_id)
             approved_details(state, quoted.guest, grant.shipping_options)
@@ -210,9 +213,13 @@ async def run_wallet_checkout(page: Page, payload: dict) -> dict:
             if (current_route(page) != quoted.route or actual != grant.total_minor_units
                     or observed.currency != grant.currency or totals_binding(total_rows(state)) != quoted.totals):
                 return {"status": "aborted", "failure_code": "TOTAL_MISMATCH"}
+            record(Stage.QUOTE_VERIFIED)
+            record(Stage.REDEEM_STARTED)
             data, credential_expiry = await redeem_card(payload["redeem_url"], payload["vault_host"], payload["cardholder_name"])
+            record(Stage.REDEEMED)
             grant = replace(grant, expires_at=min(expires_at, credential_expiry))
             form = page.locator(FORM).filter(visible=True)
+            record(Stage.CARD_FILL_STARTED)
             status, prepared = await fill_payment(
                 page, grant, identity, quoted.guest, quoted.checkout_id, form, data, quoted.route,
                 quoted=quoted, live_card=True,
@@ -224,7 +231,11 @@ async def run_wallet_checkout(page: Page, payload: dict) -> dict:
     except (AttributeError, Error, KeyError, TypeError, ValueError):
         return {"status": "aborted", "failure_code": "CHECKOUT_UNAVAILABLE"}
 
-    result = await submit_prepared(page, grant, prepared) if prepared else {"status": status}
+    if prepared:
+        record(Stage.CARD_VERIFIED)
+        result = await submit_prepared(page, grant, prepared, record=record)
+    else:
+        result = {"status": status}
     if result["status"] not in {"submitted", "payment_failed", "reconciliation_required"}:
         result = {"status": "aborted", "failure_code": result["status"].upper()}
     return {**result, "actual_amount_minor": actual}
@@ -316,15 +327,20 @@ async def main() -> None:
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader(limit=64 * 1024)
     transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
+    record: Record = no_trace
     try:
         payload = await read_message(reader)
+        wallet_push = payload.get("card_mode") == WALLET_PUSH_MODE
+        if wallet_push:
+            record = CheckoutTrace(lambda events: write_result(TRACE_PATH, {"events": events}))
+            record(Stage.WORKER_STARTED)
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(args=["--disable-quic", "--enable-features=WebMCP"])
             try:
                 page = await browser.new_page(locale="en-US", service_workers="block", accept_downloads=False)
                 page.set_default_timeout(5_000)
-                if payload.get("card_mode") == WALLET_PUSH_MODE:
-                    receipt = await run_wallet_checkout(page, payload)
+                if wallet_push:
+                    receipt = await run_wallet_checkout(page, payload, record=record)
                 else:
                     receipt = await run_purchase(
                         page, payload, lambda result: write_result(PURCHASE_QUOTE_PATH, result), lambda: read_message(reader),
@@ -337,6 +353,12 @@ async def main() -> None:
                     await browser.close()
                 except Error:
                     pass
+    except Exception:
+        if record is no_trace:
+            raise
+        record(Stage.WORKER_ERROR)
+        if not Path(RECEIPT_PATH).is_file():
+            write_result(RECEIPT_PATH, {"status": "reconciliation_required"})
     finally:
         transport.close()
 
