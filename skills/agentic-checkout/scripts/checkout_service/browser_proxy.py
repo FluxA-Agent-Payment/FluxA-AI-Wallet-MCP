@@ -35,6 +35,42 @@ SHOPIFY_HOSTS = (PCI_HOST, "cdn.shopify.com", "checkout.shopify.com", "shop.app"
 Text = Annotated[str, Field(max_length=240)]
 Country = Annotated[str, Field(pattern=r"^[A-Z]{2}$")]
 MinorUnits = Annotated[int, Field(gt=0, le=10**12)]
+FAILURE_REASONS = {
+    "AMOUNT_EXCEEDED": "The Shopify checkout total exceeded the authorized amount.",
+    "CURRENCY_MISMATCH": "The Shopify checkout currency did not match the authorization.",
+    "TOTAL_MISMATCH": "The Shopify checkout total changed before submission.",
+    "APPROVAL_EXPIRED": "The checkout authorization expired before submission.",
+    "REDEEM_EXPIRED": "The CardVault credential expired or was no longer available before submission.",
+    "REDEEM_UNAVAILABLE": "Browser Proxy could not redeem the CardVault credential.",
+    "DAVV_INVALID": "CardVault did not return a security code supported by this checkout.",
+    "PAYMENT_FIELDS_INCOMPLETE": "Browser Proxy could not verify the Shopify card fields before submission.",
+    "PAYMENT_METHOD_UNAVAILABLE": "A supported card payment method was unavailable on this checkout.",
+    "IDENTITY_INCOMPLETE": "Browser Proxy could not validate the buyer details for this checkout.",
+    "MANUAL_VERIFICATION": "Shopify displayed a verification step that requires buyer action.",
+    "CHECKOUT_NOT_READY": "Browser Proxy could not confirm that checkout was ready to submit.",
+    "CHECKOUT_UNAVAILABLE": "Browser Proxy could not open or verify the Shopify checkout.",
+    "UNSUPPORTED_CHECKOUT": "Browser Proxy could not verify the required controls on this checkout.",
+    "CARD_DECLINED": "Shopify displayed a card payment decline.",
+    "RECEIPT_INVALID": "Browser Proxy could not validate the payment result received from the browser worker.",
+    "BROWSER_UNAVAILABLE": "Browser Proxy could not start or dispatch the browser worker.",
+    "BROWSER_INTERRUPTED": "The service restarted before dispatching the browser worker.",
+}
+SUBMISSION_REASONS = {
+    Stage.RECEIPT_MISMATCH: "Shopify returned an order result that failed checkout, amount, or order ID validation.",
+    Stage.HOST_RECEIPT_TIMEOUT: "Browser Proxy did not receive a final result from the E2B worker before its deadline.",
+    Stage.RECOVERY_UNAVAILABLE: "Browser Proxy could not reconnect to the E2B worker to retrieve the payment result.",
+    Stage.WORKER_ERROR: "The E2B worker encountered an error before it could verify the payment result.",
+    Stage.SANDBOX_ERROR: "Browser Proxy encountered an error before verifying the browser payment result.",
+    Stage.REVIEW_UNEXPECTED_ROUTE: "Shopify opened an unexpected page while Browser Proxy was waiting for order review.",
+    Stage.REVIEW_NAVIGATION_TIMEOUT: "Browser Proxy did not reach the Shopify order review page before its deadline.",
+    Stage.REVIEW_NAVIGATION_ERROR: "The browser could not verify that Shopify opened the order review page.",
+    Stage.PAY_CLICK_TIMEOUT: "The browser timed out while confirming the Pay button click. The order status is unconfirmed.",
+    Stage.PAY_CLICK_ERROR: "The browser encountered an error during the Pay button click. The order status is unconfirmed.",
+    Stage.REVIEW_CLICK_TIMEOUT: "The browser timed out while confirming the Shopify Review button click.",
+    Stage.REVIEW_CLICK_ERROR: "The browser encountered an error during the Shopify Review button click.",
+    Stage.MERCHANT_RECEIPT_TIMEOUT: "No verified Shopify order receipt or decline was observed before the receipt deadline.",
+    Stage.RECEIPT_READ_ERROR: "The browser could not read the Shopify payment result.",
+}
 
 
 class Input(BaseModel):
@@ -111,6 +147,13 @@ class ProxyConfig:
 
 def failure(outcome: str, code: str) -> dict:
     return {"outcome": outcome, "failureCode": code}
+
+
+def submission_reason(stages: set[str]) -> str:
+    if {Stage.COMPLETION_IN_PROGRESS, Stage.MERCHANT_RECEIPT_TIMEOUT} <= stages:
+        return "Shopify reported order processing in progress. No verified order receipt arrived before the observation deadline."
+    return next((reason for stage, reason in SUBMISSION_REASONS.items() if stage in stages),
+                "Browser Proxy could not verify whether the Shopify payment completed.")
 
 
 def receipt(sandbox, ceiling):
@@ -202,6 +245,15 @@ class BrowserProxy:
 
     def finish(self, payment_id, result):
         with self.attempts.connection() as db:
+            code = result.get("failureCode")
+            if code:
+                reason = FAILURE_REASONS.get(code, "Browser Proxy could not complete the checkout.")
+                if code == "SUBMIT_TIMEOUT":
+                    stages = {row["stage"] for row in db.execute(
+                        "SELECT stage FROM browser_proxy_events WHERE payment_id=?", (payment_id,),
+                    )}
+                    reason = submission_reason(stages)
+                result = {**result, "failureReason": reason}
             db.execute("""UPDATE browser_proxy_payments SET result=?,callback_at=0,
                        checkout_digest=CASE WHEN ? THEN NULL ELSE checkout_digest END WHERE id=? AND result IS NULL""",
                        (json.dumps(result), result["outcome"] in {"aborted", "payment_failed"}, payment_id))

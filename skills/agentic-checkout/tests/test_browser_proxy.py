@@ -37,6 +37,19 @@ def app(database, config=None):
                       browser_proxy_config=config)
 
 
+def payment_payload(payment_id):
+    return {
+        "paymentId": payment_id, "checkoutUrl": f"https://{SHOP}/cart/c/testtoken?key=fixture",
+        "expectedAmountMinor": 1234, "currency": "USD", "allowedHosts": [SHOP],
+        "buyerProfile": {"email": "wallet-test@example.com", "shippingAddress": ADDRESS, "billingAddress": ADDRESS},
+        "cardholderName": None, "redeem": {
+            "method": "POST", "url": f"https://{VAULT}/v1/credential-redeem-sessions/"
+            "049846c6-4ded-43f2-a2ed-134668c01f68.fixture_capability_only_1234567890",
+            "expiresAt": (datetime.now(timezone.utc) + timedelta(seconds=120)).isoformat(),
+        }, "callbackUrl": f"{WALLET}{PUSH}/{payment_id}/finalize",
+    }
+
+
 class BrowserProxyTest(unittest.TestCase):
     def test_exact_replay_and_failed_callback_recover_without_second_payment(self):
         """Preserve progress and the exact callback across receipt arrival, callback failure and restart."""
@@ -51,16 +64,7 @@ class BrowserProxyTest(unittest.TestCase):
             dispatched = []
             callbacks = []
             payment_id = "bpp_fixture_1"
-            payload = {
-                "paymentId": payment_id, "checkoutUrl": f"https://{SHOP}/cart/c/testtoken?key=fixture",
-                "expectedAmountMinor": 1234, "currency": "USD", "allowedHosts": [SHOP],
-                "buyerProfile": {"email": "wallet-test@example.com", "shippingAddress": ADDRESS, "billingAddress": ADDRESS},
-                "cardholderName": None, "redeem": {
-                    "method": "POST", "url": f"https://{VAULT}/v1/credential-redeem-sessions/"
-                    "049846c6-4ded-43f2-a2ed-134668c01f68.fixture_capability_only_1234567890",
-                    "expiresAt": (datetime.now(timezone.utc) + timedelta(seconds=120)).isoformat(),
-                }, "callbackUrl": f"{WALLET}{PUSH}/{payment_id}/finalize",
-            }
+            payload = payment_payload(payment_id)
             expected_callback = {"outcome": "submitted", "merchantOrderId": "gid://shopify/Order/1042",
                                  "actualAmountMinor": 1200}
             headers = {"Authorization": f"bEaReR {S2S}", "Idempotency-Key": payment_id}
@@ -151,3 +155,71 @@ class BrowserProxyTest(unittest.TestCase):
             self.assertTrue({"invalid_callback", "invalid_vault_origin", "accepted", "card_verified",
                              "callback_retry", "callback_acknowledged"} <= set(stages))
             self.assertNotIn(payload["redeem"]["url"], stages)
+
+    def test_wallet_timeout_callback_distinguishes_processing_from_a_click_error(self):
+        """Wallet receives and retries a safe, stage-specific reason while the outcome stays unconfirmed."""
+        cases = {
+            "merchant_processing": (
+                [["completion_in_progress", 1796634735000, None], ["merchant_receipt_timeout", 1796634795000, None]],
+                "Shopify reported order processing in progress. No verified order receipt arrived before the observation deadline.",
+            ),
+            "browser_click": (
+                [["pay_click_timeout", 1796634735000, None], ["merchant_receipt_timeout", 1796634760000, None]],
+                "The browser timed out while confirming the Pay button click. The order status is unconfirmed.",
+            ),
+        }
+        config = ProxyConfig(S2S, WALLET, (VAULT,))
+        for name, (events, reason) in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                database = Path(directory) / "attempts.db"
+                payment_id = f"bpp_{name}"
+                payload = payment_payload(payment_id)
+                headers = {"Authorization": f"Bearer {S2S}", "Idempotency-Key": payment_id}
+                rejected = threading.Event()
+                acknowledged = threading.Event()
+                callbacks = []
+
+                class Transport:
+                    sandbox_id = "fixture-timeout-sandbox"
+
+                    def __init__(self):
+                        self.files = self.commands = self
+
+                    def run(self, *_args, **_kwargs):
+                        return self
+
+                    def send_stdin(self, *_args, **_kwargs):
+                        pass
+
+                    def read(self, path, **_kwargs):
+                        if path == SOURCE_MARKER:
+                            return source_digest()
+                        if path == TRACE_PATH:
+                            return json.dumps({"events": events})
+                        if path == RECEIPT_PATH:
+                            return json.dumps({"status": "reconciliation_required", "actual_amount_minor": 1200,
+                                               "failureReason": payload["redeem"]["url"]})
+                        raise FileNotFoundError
+
+                    def kill(self, **_kwargs):
+                        pass
+
+                async def wallet(_transport, request):
+                    callbacks.append((str(request.url), json.loads(request.content)))
+                    if not rejected.is_set():
+                        rejected.set()
+                        return httpx.Response(503)
+                    acknowledged.set()
+                    return httpx.Response(200, json={"status": "ok", "paymentId": payment_id,
+                                                     "paymentStatus": "reconciliation_required", "markedSpent": False})
+
+                with patch.object(Sandbox, "create", return_value=Transport()), \
+                     patch.object(httpx.AsyncHTTPTransport, "handle_async_request", wallet):
+                    with TestClient(app(database, config)) as client:
+                        self.assertEqual(client.post(PUSH, json=payload, headers=headers).status_code, 202)
+                        self.assertTrue(rejected.wait(5))
+                    with TestClient(app(database, config)):
+                        self.assertTrue(acknowledged.wait(5))
+                expected = {"outcome": "reconciliation_required", "failureCode": "SUBMIT_TIMEOUT",
+                            "actualAmountMinor": 1200, "failureReason": reason}
+                self.assertEqual(callbacks, [(payload["callbackUrl"], expected)] * 2)

@@ -17,7 +17,7 @@ Wallet 发起并管理已授权的 VIC 支付。Browser Proxy 在 E2B 浏览器�
 
 1. Wallet 调用 `POST /v1/browser-proxy/payments`，使用共享 Bearer 和与 `paymentId` 一致的 `Idempotency-Key`。附上 `checkoutUrl`、`expectedAmountMinor`、`currency`、`allowedHosts`、`buyerProfile`、`cardholderName`、`redeem` 和 `callbackUrl`。成功受理返回 HTTP 202 和 `{"accepted":true,"paymentId":"bpp_…"}`。相同请求复用原受理记录，修改载荷返回 409。
 2. E2B 应用买家地址后核对 Shopify 最终金额和币种。超额时回报 `aborted / AMOUNT_EXCEEDED` 及页面实付金额。验价通过后使用 CardVault 提供的 `POST /v1/credential-redeem-sessions/{capability}`，空请求体、无认证头。按 CardVault 的 `data.payment_token`、`exp_month`、`exp_year`、`credential_expires_at` 和 `dynamic_value` 读取凭证。只有类型为 `DAVV` 且安全码为 3 或 4 位数字时才填卡。
-3. Browser Proxy 向 Wallet 的固定 `POST /v1/browser-proxy/payments/{paymentId}/finalize` 回传 `submitted`、`payment_failed`、`aborted` 或 `reconciliation_required`。成功时回传 Shopify 订单 ID 和实测金额。服务持久保存回调结果，超时或上游未确认时按退避策略重发同一结果。提交后未确认的订单沿用原支付 ID 对账。
+3. Browser Proxy 向 Wallet 的固定 `POST /v1/browser-proxy/payments/{paymentId}/finalize` 回传 `submitted`、`payment_failed`、`aborted` 或 `reconciliation_required`。成功时回传 Shopify 订单 ID 和实测金额。失败或待对账时，`failureCode` 提供稳定错误码，`failureReason` 提供不超过 500 字符的单行说明。说明由固定错误码和脱敏阶段事件生成。服务持久保存回调结果，超时或上游未确认时按退避策略重发同一结果。提交后未确认的订单沿用原支付 ID 对账。
 
 买家资料和兑换链接仅在当前服务进程和沙箱中使用。数据库保存支付 ID、请求摘要、结账摘要、沙箱 ID、时间、脱敏结果和诊断事件。重启后通过原沙箱取回回执，已发出的支付尝试不会重新提交。 [Wallet 推单实现](https://github.com/FluxA-Agent-Payment/FluxA-AI-Wallet-Service/blob/6c041ee44abd296d2e3bc21ec9d5b817dadb8219/backend/services/vic/browserProxyClient.js) · [CardVault 兑换实现](https://github.com/FluxA-Agent-Payment/FluxA-Card-Vault-Service/blob/4fdfce8a996b15a41c93f1b311ef6c95bbb766ee/internal/apisvc/credential_delivery.go#L116-L196)
 
