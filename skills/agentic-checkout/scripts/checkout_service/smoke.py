@@ -36,6 +36,7 @@ def app():
         proxy_token, os.environ.get("FLUXA_WALLET_BASE_URL", "").rstrip("/"),
         tuple(os.environ.get("CARDVAULT_ALLOWED_HOSTS", "").split()),
         tuple(os.environ.get("BROWSER_PROXY_SHOPIFY_HOSTS", "").split()),
+        tuple(os.environ.get("BROWSER_PROXY_3DS_ISSUER_HOSTS", "").split()),
     ) if proxy_token else None
 
     def purchase_credentials(_, host, country):

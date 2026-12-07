@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from checkout_service.api import create_app
 from checkout_service.browser_proxy import ProxyConfig
-from checkout_service.contract import RECEIPT_PATH
+from checkout_service.contract import CHALLENGE_PATH, RECEIPT_PATH
 from checkout_service.diagnostics import TRACE_PATH
 from checkout_service.template import SOURCE_MARKER, source_digest
 
@@ -51,6 +51,79 @@ def payment_payload(payment_id):
 
 
 class BrowserProxyTest(unittest.TestCase):
+    def test_issuer_code_requires_the_authenticated_original_challenge_and_dispatches_once(self):
+        """Check the public Wallet continuation transport without a live credential or payment."""
+        issuer = "issuer.fixture.test"
+        payment_id = "bpp_issuer_fixture"
+        challenge_id = "0123456789abcdef0123456789abcdef"
+        code = "719042"
+        submissions = []
+        started = threading.Event()
+        finished = threading.Event()
+
+        class ChallengeSandbox:
+            sandbox_id = "fixture-challenge"
+
+            def __init__(self):
+                self.files = self.commands = self
+
+            def run(self, *_args, **_kwargs):
+                return self
+
+            def send_stdin(self, data, **_kwargs):
+                message = json.loads(data)
+                if "challengeId" in message:
+                    submissions.append(message)
+                else:
+                    started.set()
+
+            def read(self, path, **_kwargs):
+                if path == SOURCE_MARKER:
+                    return source_digest()
+                if path == CHALLENGE_PATH and started.is_set():
+                    return json.dumps({"challengeId": challenge_id, "expiresAt": time.time() + 12})
+                if path == RECEIPT_PATH and finished.is_set():
+                    return json.dumps({"status": "reconciliation_required"})
+                raise FileNotFoundError
+
+            def kill(self, **_kwargs):
+                pass
+
+        headers = {"Authorization": f"Bearer {S2S}", "Idempotency-Key": payment_id}
+        path = f"{PUSH}?paymentId={payment_id}"
+        config = ProxyConfig(S2S, WALLET, (VAULT,), issuer_hosts=(issuer,))
+        with tempfile.TemporaryDirectory() as directory, patch.object(Sandbox, "create", return_value=ChallengeSandbox()):
+            with TestClient(app(Path(directory) / "attempts.db", config)) as client:
+                self.assertEqual(client.get(path).status_code, 401)
+                self.assertEqual(client.patch(path, json={"challengeId": challenge_id, "code": code}).status_code, 401)
+                self.assertEqual(client.get(path, headers=headers).status_code, 409)
+                self.assertEqual(client.post(PUSH, headers=headers, json={
+                    **payment_payload(payment_id), "threeDSIssuerHost": "foreign.fixture.test",
+                }).status_code, 422)
+                self.assertEqual(client.post(PUSH, headers=headers, json={
+                    **payment_payload(payment_id), "threeDSIssuerHost": issuer,
+                }).status_code, 202)
+                try:
+                    deadline = time.monotonic() + 3
+                    response = client.get(path, headers=headers)
+                    while response.status_code == 409 and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                        response = client.get(path, headers=headers)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json()["status"], "awaiting_code")
+                    self.assertEqual(response.json()["challengeId"], challenge_id)
+                    data = {"challengeId": challenge_id, "code": code}
+                    self.assertEqual(client.patch(path, headers=headers, json={**data, "challengeId": "0" * 32}).status_code, 409)
+                    self.assertEqual(client.patch(path, headers=headers, json={**data, "code": "invalid"}).status_code, 422)
+                    accepted = client.patch(path, headers=headers, json=data)
+                    self.assertEqual(accepted.status_code, 200)
+                    self.assertEqual(accepted.json()["status"], "dispatch_started")
+                    self.assertNotIn(code, accepted.text)
+                    self.assertEqual(client.patch(path, headers=headers, json=data).status_code, 409)
+                    self.assertEqual(submissions, [data])
+                finally:
+                    finished.set()
+
     def test_exact_replay_and_failed_callback_recover_without_second_payment(self):
         """Preserve progress and the exact callback across receipt arrival, callback failure and restart."""
         with tempfile.TemporaryDirectory() as directory:

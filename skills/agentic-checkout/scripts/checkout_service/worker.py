@@ -46,7 +46,7 @@ async def shows_decline(page: Page) -> bool:
 
 async def post_submit(
     page: Page, identity: tuple[str, str], checkout_id: str, approved: Quote, *, watch_for_decline: bool = False,
-    allow_processing_wait: bool = False, record: Record = no_trace,
+    allow_processing_wait: bool = False, record: Record = no_trace, continue_challenge=None,
 ) -> dict:
     reported = set()
     delay = 0.3
@@ -58,7 +58,8 @@ async def post_submit(
             record(stage)
 
     try:
-        async with asyncio.timeout(RECEIPT_TIMEOUT) as receipt_window:
+        initial_wait = WALLET_RECEIPT_TIMEOUT if continue_challenge else RECEIPT_TIMEOUT
+        async with asyncio.timeout(initial_wait) as receipt_window:
             while True:
                 route = current_route(page)
                 if route and route[:2] == identity:
@@ -99,6 +100,13 @@ async def post_submit(
                                 return {"status": "payment_failed"}
                 else:
                     once(Stage.CHECKOUT_ROUTE_LEFT)
+                if continue_challenge and Stage.THREE_DS_CODE_SUBMITTED not in reported:
+                    challenge = await continue_challenge(processing_deadline - 10)
+                    if challenge is False:
+                        record(Stage.THREE_DS_UNCONFIRMED)
+                        return {"status": "reconciliation_required"}
+                    if challenge is True:
+                        reported.add(Stage.THREE_DS_CODE_SUBMITTED)
                 await asyncio.sleep(delay)
                 if delay >= 1:
                     delay = min(delay * 2, 5)
@@ -460,14 +468,17 @@ async def run_checkout(page: Page, grant: CheckoutGrant, profile: dict, gateway:
     return await submit_prepared(page, grant, prepared)
 
 
-async def submit_prepared(page: Page, grant: CheckoutGrant, prepared: PreparedCheckout, *, record: Record = no_trace) -> dict:
+async def submit_prepared(
+    page: Page, grant: CheckoutGrant, prepared: PreparedCheckout, *, record: Record = no_trace, continue_challenge=None,
+) -> dict:
     identity = checkout_identity(grant.checkout_url)
     approved = Quote(grant.items, grant.currency, grant.total_minor_units)
 
     async def observe(*, watch_for_decline=False, payment_attempted=False):
         return await post_submit(page, identity, prepared.checkout_id, approved,
                                  watch_for_decline=watch_for_decline,
-                                 allow_processing_wait=prepared.live_card and payment_attempted, record=record)
+                                 allow_processing_wait=prepared.live_card and payment_attempted, record=record,
+                                 continue_challenge=continue_challenge if payment_attempted else None)
 
     try:
         watch_for_decline = await click_approved(page, grant, identity, approved, prepared, prepared.button,

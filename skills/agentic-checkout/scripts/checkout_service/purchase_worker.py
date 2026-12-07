@@ -27,6 +27,7 @@ from .observation import (
 )
 from .one_page import FORM, blank_card_form, form_matches, opt_out, payment_action, select_card, shows_test_gateway
 from .preview import resolve_checkout
+from .three_ds import complete_challenge
 from .vault_redeem import RedemptionFailed, redeem_card
 from .worker import (
     MANUAL, CheckoutStopped, PreparedCheckout, approved_checkout, approved_details, check_snapshot, fill_payment, submit_prepared,
@@ -192,7 +193,7 @@ async def prepare_quote(
     }, grant, prepared
 
 
-async def run_wallet_checkout(page: Page, payload: dict, *, record: Record = no_trace) -> dict:
+async def run_wallet_checkout(page: Page, payload: dict, *, record: Record = no_trace, read_code=None) -> dict:
     """Execute the approved Wallet push against the native Shopify payment page."""
     expires_at = payload["expires_at"]
 
@@ -233,7 +234,13 @@ async def run_wallet_checkout(page: Page, payload: dict, *, record: Record = no_
 
     if prepared:
         record(Stage.CARD_VERIFIED)
-        result = await submit_prepared(page, grant, prepared, record=record)
+        issuer = payload.get("three_ds_issuer")
+
+        async def continue_challenge(deadline):
+            return await complete_challenge(page, issuer, read_code, deadline, write_result, record)
+
+        result = await submit_prepared(page, grant, prepared, record=record,
+                                       continue_challenge=continue_challenge if issuer and read_code else None)
     else:
         result = {"status": status}
     if result["status"] not in {"submitted", "payment_failed", "reconciliation_required"}:
@@ -340,7 +347,7 @@ async def main() -> None:
                 page = await browser.new_page(locale="en-US", service_workers="block", accept_downloads=False)
                 page.set_default_timeout(5_000)
                 if wallet_push:
-                    receipt = await run_wallet_checkout(page, payload, record=record)
+                    receipt = await run_wallet_checkout(page, payload, record=record, read_code=lambda: read_message(reader))
                 else:
                     receipt = await run_purchase(
                         page, payload, lambda result: write_result(PURCHASE_QUOTE_PATH, result), lambda: read_message(reader),

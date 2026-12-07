@@ -10,18 +10,22 @@ import time
 from contextlib import closing
 from dataclasses import dataclass, field
 from hashlib import sha256
+from threading import Lock
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import httpx
 from e2b import Sandbox
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .api import close_sandbox, open_sandbox, start_worker
 from .attempts import UNKNOWN, checkout_digest
-from .contract import ORDER_ID, PCI_HOST, RECEIPT_PATH, WALLET_PUSH_MODE, WALLET_RECEIPT_TIMEOUT, WORKER_TIMEOUT
+from .contract import (
+    CHALLENGE_CODE, CHALLENGE_ID, CHALLENGE_PATH, ORDER_ID, PCI_HOST, RECEIPT_PATH, WALLET_PUSH_MODE,
+    WALLET_RECEIPT_TIMEOUT, WORKER_TIMEOUT,
+)
 from .contract import checkout_entry_host, checkout_identity, is_hostname
 from .diagnostics import TRACE_PATH, Stage, event, safe_events
 from .vault_redeem import expiry_seconds, validate_redeem_url
@@ -125,6 +129,12 @@ class Payment(Input):
     cardholderName: Text | None = None
     redeem: Capability
     callbackUrl: Annotated[str, Field(max_length=512)]
+    threeDSIssuerHost: Annotated[str, Field(max_length=253)] | None = None
+
+
+class ChallengeCode(Input):
+    challengeId: Annotated[str, Field(pattern=CHALLENGE_ID.pattern, min_length=32, max_length=32)]
+    code: Annotated[str, Field(pattern=CHALLENGE_CODE.pattern, min_length=4, max_length=8, repr=False)]
 
 
 @dataclass(frozen=True)
@@ -133,12 +143,13 @@ class ProxyConfig:
     wallet_base: str
     vault_hosts: tuple[str, ...]
     checkout_hosts: tuple[str, ...] = ()
+    issuer_hosts: tuple[str, ...] = ()
 
     def __post_init__(self):
         url = urlsplit(self.wallet_base)
         if (not re.fullmatch(r"[A-Za-z0-9._~+/-]{32,256}=*", self.token)
                 or url.scheme != "https" or not is_hostname(url.netloc) or self.wallet_base != f"https://{url.netloc}"
-                or not self.vault_hosts or not all(map(is_hostname, (*self.vault_hosts, *self.checkout_hosts)))):
+                or not self.vault_hosts or not all(map(is_hostname, (*self.vault_hosts, *self.checkout_hosts, *self.issuer_hosts)))):
             raise ValueError("Configure the Browser Proxy token, HTTPS Wallet origin and exact CardVault hosts.")
 
     def callback(self, payment_id):
@@ -150,6 +161,11 @@ def failure(outcome: str, code: str) -> dict:
 
 
 def submission_reason(stages: set[str]) -> str:
+    if Stage.THREE_DS_UNCONFIRMED in stages or (
+            Stage.THREE_DS_AWAITING_CODE in stages and Stage.THREE_DS_CODE_SUBMITTED not in stages):
+        return "The issuer challenge did not complete before the payment observation ended."
+    if Stage.THREE_DS_CODE_SUBMITTED in stages:
+        return "Browser Proxy submitted the issuer verification code. No verified Shopify order receipt arrived."
     if {Stage.COMPLETION_IN_PROGRESS, Stage.MERCHANT_RECEIPT_TIMEOUT} <= stages:
         return "Shopify reported order processing in progress. No verified order receipt arrived before the observation deadline."
     return next((reason for stage, reason in SUBMISSION_REASONS.items() if stage in stages),
@@ -183,10 +199,43 @@ def receipt(sandbox, ceiling):
         return None
 
 
+@dataclass(repr=False)
+class ChallengeChannel:
+    sandbox: Sandbox
+    worker: object
+    lock: Lock = field(default_factory=Lock)
+    closed: bool = False
+    sent: bool = False
+
+    def exchange(self, submission: ChallengeCode | None) -> dict:
+        with self.lock:
+            if self.closed:
+                raise HTTPException(409, "The checkout session is closed.")
+            try:
+                challenge = json.loads(self.sandbox.files.read(CHALLENGE_PATH, request_timeout=2))
+                challenge_id, expires = challenge["challengeId"], challenge["expiresAt"]
+                if not CHALLENGE_ID.fullmatch(challenge_id) or not time.time() < expires:
+                    raise ValueError("Invalid challenge.")
+            except Exception:
+                raise HTTPException(409, "No active issuer challenge.") from None
+            if submission:
+                if self.sent or submission.challengeId != challenge_id:
+                    raise HTTPException(409, "The code does not match an open challenge.")
+                # The worker may receive the code even if E2B does not acknowledge the write.
+                self.sent = True
+                try:
+                    self.worker.send_stdin(submission.model_dump_json() + "\n", request_timeout=3)
+                except Exception:
+                    raise HTTPException(503, "The code delivery could not be confirmed.") from None
+            return {"challengeId": challenge_id, "expiresAt": expires,
+                    "status": "dispatch_started" if self.sent else "awaiting_code"}
+
+
 class BrowserProxy:
     def __init__(self, config, attempts, template, digest):
         self.config, self.attempts, self.template, self.digest = config, attempts, template, digest
         self.jobs = set()
+        self.challenges: dict[str, ChallengeChannel] = {}
         self.wake = asyncio.Event()
         with self.attempts.connection() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS browser_proxy_payments (
@@ -280,10 +329,13 @@ class BrowserProxy:
 
     def execute(self, payment_id, payload, deadline):
         sandbox = None
+        channel = None
         result = failure("aborted", "BROWSER_UNAVAILABLE")
         try:
             sandbox_key = "wallet-" + sha256(payment_id.encode()).hexdigest()
-            sandbox = open_sandbox(self.template, self.digest, (payload["checkout_host"], payload["vault_host"], *SHOPIFY_HOSTS),
+            issuer = payload.get("three_ds_issuer")
+            issuer_hosts = (urlsplit(issuer).hostname,) if issuer else ()
+            sandbox = open_sandbox(self.template, self.digest, (payload["checkout_host"], payload["vault_host"], *SHOPIFY_HOSTS, *issuer_hosts),
                                    sandbox_key, expires_at=payload["expires_at"])
             self.record(payment_id, Stage.SANDBOX_STARTED)
             worker = start_worker(sandbox, "purchase_worker", max(1, int(deadline - time.time())))
@@ -304,10 +356,17 @@ class BrowserProxy:
                 self.record(payment_id, Stage.WORKER_DISPATCH_UNCONFIRMED)
             else:
                 self.record(payment_id, Stage.WORKER_DISPATCHED)
+            if issuer:
+                channel = ChallengeChannel(sandbox, worker)
+                self.challenges[payment_id] = channel
             result = self.wait_receipt(payment_id, sandbox, deadline, payload["expected_amount_minor"])
         except Exception:
             self.record(payment_id, Stage.SANDBOX_ERROR)
         finally:
+            if channel:
+                with channel.lock:
+                    channel.closed = True
+                    self.challenges.pop(payment_id, None)
             if result:
                 self.finish(payment_id, result)
                 self.record(payment_id, Stage.FINISHED)
@@ -397,13 +456,39 @@ class BrowserProxy:
 
 
 def mount_browser_proxy(app, proxy):
-    @app.post(PUSH_PATH, status_code=202)
-    async def push(request: Request):
+    def authorize(request: Request):
         if proxy is None:
             raise HTTPException(503, "Browser Proxy is unavailable.")
         scheme, _, token = request.headers.get("authorization", "").strip().partition(" ")
         if scheme.lower() != "bearer" or not hmac.compare_digest(token.strip().encode(), proxy.config.token.encode()):
             raise HTTPException(401, "Invalid Browser Proxy bearer token.")
+
+    @app.get(PUSH_PATH)
+    @app.patch(PUSH_PATH)
+    async def issuer_challenge(request: Request, paymentId: Annotated[str, Query(pattern=PAYMENT_ID)] = ""):
+        authorize(request)
+        channel = proxy.challenges.get(paymentId)
+        if channel is None:
+            raise HTTPException(409, "No active issuer challenge.")
+        submission = None
+        if request.method == "PATCH":
+            body = bytearray()
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > 256:
+                    raise HTTPException(413, "The challenge response is too large.")
+                body.extend(chunk)
+            try:
+                submission = ChallengeCode.model_validate_json(bytes(body))
+                if not CHALLENGE_ID.fullmatch(submission.challengeId) or not CHALLENGE_CODE.fullmatch(submission.code):
+                    raise ValueError("Invalid challenge response.")
+            except (ValidationError, ValueError):
+                raise HTTPException(422, "Invalid issuer challenge response.") from None
+        result = await asyncio.to_thread(channel.exchange, submission)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.post(PUSH_PATH, status_code=202)
+    async def push(request: Request):
+        authorize(request)
         body = bytearray()
         async for chunk in request.stream():
             if len(body) + len(chunk) > MAX_BODY:
@@ -431,6 +516,9 @@ def mount_browser_proxy(app, proxy):
             stage = Stage.UNSUPPORTED_MERCHANT
             if not host.endswith(".myshopify.com") and host not in proxy.config.checkout_hosts:
                 raise ValueError("Unsupported merchant host.")
+            issuer_host = payment.threeDSIssuerHost
+            if issuer_host is not None and (issuer_host == host or issuer_host not in proxy.config.issuer_hosts):
+                raise ValueError("Unsupported issuer host.")
             stage = Stage.INVALID_VAULT_ORIGIN
             vault_host = urlsplit(payment.redeem.url).netloc
             if vault_host not in proxy.config.vault_hosts:
@@ -453,7 +541,10 @@ def mount_browser_proxy(app, proxy):
             "profile": profile, "cardholder_name": name, "expected_amount_minor": payment.expectedAmountMinor,
             "currency": payment.currency, "expires_at": expires_at, "redeem_url": payment.redeem.url, "vault_host": vault_host,
         }
-        fingerprint = sha256(json.dumps(payment.model_dump(), sort_keys=True).encode()).hexdigest()
+        if issuer_host:
+            payload["three_ds_issuer"] = f"https://{issuer_host}"
+        fields = payment.model_dump(exclude=None if issuer_host else {"threeDSIssuerHost"})
+        fingerprint = sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
         # Wallet's pre-submit budget plus the longest read-only receipt wait fits in the E2B lease.
         deadline = expires_at + WALLET_RECEIPT_TIMEOUT + 5
         created = proxy.accept(payment.paymentId, fingerprint, checkout_digest(checkout_token), payment.expectedAmountMinor, deadline)

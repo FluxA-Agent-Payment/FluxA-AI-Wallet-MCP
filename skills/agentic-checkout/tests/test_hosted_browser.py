@@ -6,13 +6,14 @@ import time
 import unittest
 from datetime import datetime, timezone
 from html import escape
+from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 from playwright.async_api import async_playwright
 
-from checkout_service.contract import CheckoutGrant
+from checkout_service.contract import CHALLENGE_PATH, CheckoutGrant
 from checkout_service.diagnostics import CheckoutTrace
 from checkout_service.preview import run_preview
 from checkout_service.purchase_worker import run_purchase, run_wallet_checkout
@@ -115,7 +116,10 @@ LIVE_RECEIPT_CASES = {
     "live_receipt_pending": ({"status": "reconciliation_required", "actual_amount_minor": 1234}, "merchant_receipt_timeout"),
 }
 PURCHASE_CASES = {"purchase_approved", "purchase_repriced", *PURCHASE_REVIEW_CASES, *DELIVERY_CHOICE_CASES,
-                  *LIVE_PURCHASE_CASES, *LIVE_RECEIPT_CASES}
+                  "live_issuer_challenge", *LIVE_PURCHASE_CASES, *LIVE_RECEIPT_CASES}
+ISSUER = "https://issuer.fixture.test"
+DECOY = "https://issuer.fixture.test.foreign.test"
+FIXTURE_CODE = "719042"
 
 
 def checkout_document(scenario):
@@ -373,6 +377,17 @@ def review_document(scenario):
 
 
 class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
+    async def test_issuer_code_continues_only_the_original_checkout(self):
+        """Require a bound receipt after one payment submit and one exact-origin issuer form submit."""
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(args=["--enable-features=WebMCP"])
+            try:
+                await self.run_scenario(browser, "live_issuer_challenge", {
+                    "status": "submitted", "order_id": ORDER_ID, "actual_amount_minor": 1234,
+                })
+            finally:
+                await browser.close()
+
     async def test_wallet_recognizes_bound_receipt_without_redirect_and_explains_unknown_outcomes(self):
         """Confirm late bound receipts, reject mismatches and give unrelated checkouts no extra wait."""
         async with async_playwright() as playwright:
@@ -482,6 +497,12 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
         server = None
         escape_url = None
         vault_requests = []
+        issuer_submissions = []
+
+        async def read_code():
+            challenge = json.loads(Path(CHALLENGE_PATH).read_text())
+            self.assertGreater(challenge["expiresAt"], time.time())
+            return {"challengeId": challenge["challengeId"], "code": FIXTURE_CODE}
 
         async def redeem(_transport, request):
             vault_requests.append((request.method, str(request.url), request.headers.get("authorization"), request.content))
@@ -542,11 +563,41 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
                 suffix = {"decline": "?declined=1", "stale_decline": "?processing=1"}.get(scenario, "/thank-you")
                 if scenario in LIVE_RECEIPT_CASES:
                     suffix = "?completed=1"
+                if scenario == "live_issuer_challenge":
+                    suffix = "?authentication=1"
                 destination = f"{CHECKOUT_URL}{suffix}"
                 await route.fulfill(
                     content_type="text/html",
                     body=f"<script>location.replace('{destination}');</script>",
                 )
+            elif request.url == f"{CHECKOUT_URL}?authentication=1":
+                pending = {**QUOTE, "status": "complete_in_progress"}
+                await route.fulfill(content_type="text/html", body=f"""
+                    <iframe src="{ISSUER}/challenge"></iframe>
+                    <iframe src="{DECOY}/challenge"></iframe>
+                    <script>
+                    document.modelContext.registerTool({{
+                      name: "get_checkout", description: "Read checkout", inputSchema: {{type: "object"}},
+                      execute: () => ({json.dumps(pending)})
+                    }});
+                    addEventListener('message', event => {{
+                      if (event.origin === '{ISSUER}' && event.data === 'fixture-approved')
+                        location.assign('{CHECKOUT_URL}/thank-you');
+                    }});
+                    </script>
+                """)
+            elif request.url in {f"{ISSUER}/challenge", f"{DECOY}/challenge"}:
+                await route.fulfill(content_type="text/html", body="""
+                    <form method="post" action="/verify">
+                      <input name="code" autocomplete="one-time-code">
+                      <button type="submit">Verify</button>
+                    </form>
+                """)
+            elif request.url in {f"{ISSUER}/verify", f"{DECOY}/verify"}:
+                issuer_submissions.append((request.url, dict(parse_qsl(request.post_data or ""))))
+                approved = issuer_submissions[-1] == (f"{ISSUER}/verify", {"code": FIXTURE_CODE})
+                script = f"parent.postMessage('fixture-approved', '{SHOP_ORIGIN}');" if approved else ""
+                await route.fulfill(content_type="text/html", body=f"<script>{script}</script>")
             elif request.url == f"{CHECKOUT_URL}?processing=1":
                 await route.fulfill(content_type="text/html", body=f"""
                     <p role="alert">Your card was declined</p>
@@ -632,7 +683,7 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
                 }
                 if scenario in PURCHASE_REVIEW_CASES:
                     payload["shipping_options"] = {"shipment_1": {"selected_option_id": "standard"}}
-                live = scenario in LIVE_PURCHASE_CASES or scenario in LIVE_RECEIPT_CASES
+                live = scenario in LIVE_PURCHASE_CASES or scenario in LIVE_RECEIPT_CASES or scenario == "live_issuer_challenge"
 
                 async def read_next():
                     self.assertEqual(len(quotes), 1)
@@ -675,8 +726,10 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
                     )
                     payload.pop("items")
                     trace = CheckoutTrace(lambda _: None)
+                    if scenario == "live_issuer_challenge":
+                        payload["three_ds_issuer"] = ISSUER
                     with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", redeem):
-                        result = await run_wallet_checkout(page, payload, record=trace)
+                        result = await run_wallet_checkout(page, payload, record=trace, read_code=read_code)
                     if scenario in {"live_wallet_over_ceiling", "live_wallet_wrong_currency", "live_wallet_expired"}:
                         self.assertEqual(vault_requests, [])
                     else:
@@ -684,6 +737,11 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
                 else:
                     result = await run_purchase(page, payload, quotes.append, read_next, publish_selection=selections.append)
                 self.assertEqual(result, expected_result, trace.events if live else None)
+                if scenario == "live_issuer_challenge":
+                    self.assertEqual(issuer_submissions, [(f"{ISSUER}/verify", {"code": FIXTURE_CODE})])
+                    self.assertEqual(merchant_posts, [f"{CHECKOUT_URL}/complete"])
+                    self.assertNotIn(FIXTURE_CODE, json.dumps(trace.events))
+                    return
                 if scenario in LIVE_RECEIPT_CASES:
                     stages = {stage for stage, _, _ in trace.events}
                     self.assertTrue({"card_verified", "pay_click_started", "checkout_post_sent",

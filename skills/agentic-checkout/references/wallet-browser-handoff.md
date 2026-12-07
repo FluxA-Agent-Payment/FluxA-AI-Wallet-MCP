@@ -21,6 +21,14 @@ Wallet 发起并管理已授权的 VIC 支付。Browser Proxy 在 E2B 浏览器�
 
 买家资料和兑换链接仅在当前服务进程和沙箱中使用。数据库保存支付 ID、请求摘要、结账摘要、沙箱 ID、时间、脱敏结果和诊断事件。重启后通过原沙箱取回回执，已发出的支付尝试不会重新提交。 [Wallet 推单实现](https://github.com/FluxA-Agent-Payment/FluxA-AI-Wallet-Service/blob/6c041ee44abd296d2e3bc21ec9d5b817dadb8219/backend/services/vic/browserProxyClient.js) · [CardVault 兑换实现](https://github.com/FluxA-Agent-Payment/FluxA-Card-Vault-Service/blob/4fdfce8a996b15a41c93f1b311ef6c95bbb766ee/internal/apisvc/credential_delivery.go#L116-L196)
 
+## 3DS 联调
+
+将发卡方确认的精确域名加入 Browser Proxy 的 `BROWSER_PROXY_3DS_ISSUER_HOSTS`。Wallet 发起指定交易时，在推单中提供 `threeDSIssuerHost`，值须匹配该配置。E2B 只在本笔付款提交后处理该 HTTPS 域名下带 `autocomplete="one-time-code"` 的验证表单。
+
+1. Wallet 使用现有 S2S Bearer 调用 `GET /v1/browser-proxy/payments?paymentId=...`。验证页就绪后返回 `challengeId`、Unix 秒时间戳 `expiresAt` 和 `status: "awaiting_code"`。HTTP 409 表示当前没有可接续的验证。
+2. Wallet 确认验证码对应这笔付款后，使用相同 Bearer 和 URL 发送 `PATCH`，JSON 包含 `challengeId` 和字符串 `code`。HTTP 200 和 `status: "dispatch_started"` 表示已向原浏览器 worker 发送。每个 challenge 只发送一次。验证码仅经进程内存传递。
+3. 沿用原 `paymentId` 等待 `finalize`。以 Shopify 订单回执为成功凭据。观察结束时仍未有回执的付款进入 `reconciliation_required`。
+
 ## 提交诊断
 
 在 Browser Proxy 的 SQLite 数据库按支付 ID 查询 `browser_proxy_events`。`at_ms` 是 UTC Unix 时间戳（毫秒），`worker_sequence` 有值时表示 E2B 浏览器事件。服务在等待回执期间同步浏览器事件，沙箱关闭后可继续查询已保存的阶段。事件仅含阶段、时间、序号和可选的 HTTP 状态码。
