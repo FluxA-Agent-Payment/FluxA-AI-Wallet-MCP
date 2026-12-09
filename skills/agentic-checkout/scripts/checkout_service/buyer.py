@@ -14,6 +14,63 @@ ADDRESS_FIELDS = {
     "postal": "postal_code", "country": "address_country", "phone": "phone_number",
 }
 
+# JIS X 0401 prefecture names in code order.
+# https://www.reinfolib.mlit.go.jp/help/apiManual/xit002/
+JP_PREFECTURES = {
+    "01": ("hokkaido", "北海道"),
+    "02": ("aomori", "青森県"),
+    "03": ("iwate", "岩手県"),
+    "04": ("miyagi", "宮城県"),
+    "05": ("akita", "秋田県"),
+    "06": ("yamagata", "山形県"),
+    "07": ("fukushima", "福島県"),
+    "08": ("ibaraki", "茨城県"),
+    "09": ("tochigi", "栃木県"),
+    "10": ("gunma", "群馬県"),
+    "11": ("saitama", "埼玉県"),
+    "12": ("chiba", "千葉県"),
+    "13": ("tokyo", "東京都"),
+    "14": ("kanagawa", "神奈川県"),
+    "15": ("niigata", "新潟県"),
+    "16": ("toyama", "富山県"),
+    "17": ("ishikawa", "石川県"),
+    "18": ("fukui", "福井県"),
+    "19": ("yamanashi", "山梨県"),
+    "20": ("nagano", "長野県"),
+    "21": ("gifu", "岐阜県"),
+    "22": ("shizuoka", "静岡県"),
+    "23": ("aichi", "愛知県"),
+    "24": ("mie", "三重県"),
+    "25": ("shiga", "滋賀県"),
+    "26": ("kyoto", "京都府"),
+    "27": ("osaka", "大阪府"),
+    "28": ("hyogo", "兵庫県"),
+    "29": ("nara", "奈良県"),
+    "30": ("wakayama", "和歌山県"),
+    "31": ("tottori", "鳥取県"),
+    "32": ("shimane", "島根県"),
+    "33": ("okayama", "岡山県"),
+    "34": ("hiroshima", "広島県"),
+    "35": ("yamaguchi", "山口県"),
+    "36": ("tokushima", "徳島県"),
+    "37": ("kagawa", "香川県"),
+    "38": ("ehime", "愛媛県"),
+    "39": ("kochi", "高知県"),
+    "40": ("fukuoka", "福岡県"),
+    "41": ("saga", "佐賀県"),
+    "42": ("nagasaki", "長崎県"),
+    "43": ("kumamoto", "熊本県"),
+    "44": ("oita", "大分県"),
+    "45": ("miyazaki", "宮崎県"),
+    "46": ("kagoshima", "鹿児島県"),
+    "47": ("okinawa", "沖縄県"),
+}
+JP_PREFECTURE_CODES = {
+    label: f"jp-{code}"
+    for code, names in JP_PREFECTURES.items()
+    for label in (*names, code)
+}
+
 
 def address(data: dict, section: dict) -> dict:
     result = {field: data[name] for name, field in ADDRESS_FIELDS.items()}
@@ -26,22 +83,29 @@ def address(data: dict, section: dict) -> dict:
     return result
 
 
-def address_value(field: str, value: str) -> str:
+def address_value(field: str, value: str, *, japan: bool = False) -> str:
     text = normalize("NFC", normalize_text(value)).casefold()
     if field == "postal_code":
         return text.replace(" ", "").replace("-", "")
     if field == "phone_number":
         return re.sub(r"[ ().-]", "", text)
+    if field == "address_region" and japan:
+        label = normalize("NFD", text).replace("\u0304", "").removesuffix(" prefecture")
+        return JP_PREFECTURE_CODES.get(label, text)
     return text
 
 
 def address_difference(actual: dict, approved: dict) -> str | None:
+    japan = (
+        approved.get("address_country") == "JP"
+        and address_value("address_country", actual.get("address_country")) == "jp"
+    )
     return next((
         field
         for field, value in approved.items()
         # Shopify can derive an omitted region from the supplied address.
         if (field != "address_region" or value)
-        and address_value(field, actual.get(field)) != address_value(field, value)
+        and address_value(field, actual.get(field), japan=japan) != address_value(field, value, japan=japan)
     ), None)
 
 
