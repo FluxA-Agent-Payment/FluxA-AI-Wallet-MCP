@@ -154,9 +154,10 @@ async def approved_checkout(page: Page, grant: CheckoutGrant, identity: tuple[st
     return state, check_snapshot(page, identity, state, checkout_id, items=grant.items, expires_at=grant.expires_at)
 
 
-def approved_details(state: dict, guest: Guest, groups: dict) -> None:
+def approved_details(state: dict, guest: Guest, groups: dict, *, record: Record = no_trace) -> None:
     method = shipping_method(state)
-    if not guest.matches(state, method):
+    if issue := guest.identity_issue(state, method):
+        record(issue)
         raise CheckoutStopped("identity_incomplete")
     if not shipping_matches(method, groups):
         raise CheckoutStopped("checkout_not_ready")
@@ -164,7 +165,7 @@ def approved_details(state: dict, guest: Guest, groups: dict) -> None:
 
 async def update_guest(
     page: Page, identity: tuple[str, str], state: dict, guest: Guest, groups: list[dict] | None,
-    *, items: dict, expires_at: float,
+    *, items: dict, expires_at: float, record: Record = no_trace,
 ) -> dict:
     route = current_route(page)
     updated = await update_shopify_checkout(page, guest.update(state, groups))
@@ -175,7 +176,8 @@ async def update_guest(
         raise CheckoutStopped("checkout_not_ready")
     check_snapshot(page, identity, updated, state["id"], items=items, expires_at=expires_at)
     method = shipping_method(updated)
-    if not guest.contact_matches(updated, method):
+    if issue := guest.contact_issue(updated, method):
+        record(issue)
         raise CheckoutStopped("identity_incomplete")
     if groups is not None:
         selections = {group["id"]: {key: value for key, value in group.items() if key != "id"} for group in groups}
@@ -297,7 +299,7 @@ async def prepare_checkout(page: Page, grant: CheckoutGrant, profile: dict, gate
 async def fill_payment(
     page: Page, grant: CheckoutGrant, identity: tuple[str, str], guest: Guest, checkout_id: str,
     form: Locator, data: dict, payment_route: tuple[str, str, str | None] | None,
-    *, step=None, quoted: PreparedCheckout | None = None, live_card: bool = False,
+    *, step=None, quoted: PreparedCheckout | None = None, live_card: bool = False, record: Record = no_trace,
 ):
     approved = Quote(grant.items, grant.currency, grant.total_minor_units)
     first_kind = quoted.kind if quoted else None
@@ -313,7 +315,7 @@ async def fill_payment(
                     if groups is None or not shipping_matches(method, grant.shipping_options):
                         return "checkout_not_ready", None
                     state = await update_guest(
-                        page, identity, state, guest, groups, items=grant.items, expires_at=grant.expires_at,
+                        page, identity, state, guest, groups, items=grant.items, expires_at=grant.expires_at, record=record,
                     )
                     quote = read_quote(state)
             if totals is not None and totals_binding(total_rows(state)) != totals:
@@ -321,6 +323,7 @@ async def fill_payment(
         except CheckoutStopped as exc:
             return str(exc), None
         except (AttributeError, KeyError, TypeError, ValueError):
+            record(Stage.BUYER_STATE_UNREADABLE)
             return "identity_incomplete", None
         if current_route(page) != payment_route:
             return "checkout_unavailable", None
@@ -329,15 +332,19 @@ async def fill_payment(
         if quote != approved:
             return "total_mismatch", None
         try:
-            approved_details(state, guest, grant.shipping_options)
+            approved_details(state, guest, grant.shipping_options, record=record)
         except CheckoutStopped as exc:
             return str(exc), None
         except (AttributeError, KeyError, TypeError, ValueError):
+            record(Stage.BUYER_STATE_UNREADABLE)
             return "identity_incomplete", None
         try:
-            if not await form_matches(form, delivery=bool(guest.delivery), same_address=guest.same_as_delivery, fill=fill):
+            if not await form_matches(
+                form, delivery=bool(guest.delivery), same_address=guest.same_as_delivery, fill=fill, record=record,
+            ):
                 return "identity_incomplete", None
         except Error:
+            record(Stage.BUYER_FORM_UNAVAILABLE)
             return "identity_incomplete", None
         try:
             action = await payment_action(form, approved.currency, approved.total)
@@ -406,13 +413,13 @@ async def reviewed_payment(page: Page, quote: Quote) -> Locator:
 
 async def check_payment_snapshot(
     page: Page, grant: CheckoutGrant, identity: tuple[str, str], approved: Quote,
-    prepared: PreparedCheckout, *, review: bool,
+    prepared: PreparedCheckout, *, review: bool, record: Record = no_trace,
 ) -> None:
     route = (*identity, "review") if review else prepared.route
     state, quote = await approved_checkout(page, grant, identity, prepared.checkout_id)
     if quote != approved or (prepared.totals is not None and totals_binding(total_rows(state)) != prepared.totals):
         raise CheckoutStopped("total_mismatch")
-    approved_details(state, prepared.guest, grant.shipping_options)
+    approved_details(state, prepared.guest, grant.shipping_options, record=record)
     step = checkout_step(state)
     if current_route(page) != route or (step and step[0] != route[2]):
         raise CheckoutStopped("checkout_not_ready")
@@ -438,7 +445,7 @@ async def click_approved(
         record(Stage.SUBMIT_CHECK_ERROR)
         raise CheckoutStopped("unsupported_checkout") from exc
     try:
-        await check_payment_snapshot(page, grant, identity, approved, prepared, review=review)
+        await check_payment_snapshot(page, grant, identity, approved, prepared, review=review, record=record)
     except Error as exc:
         record(Stage.SUBMIT_CHECK_ERROR)
         raise CheckoutStopped("checkout_not_ready") from exc
@@ -507,7 +514,7 @@ async def submit_prepared(
             return {"status": "reconciliation_required"}
         record(Stage.REVIEW_REACHED)
         try:
-            await check_payment_snapshot(page, grant, identity, approved, prepared, review=True)
+            await check_payment_snapshot(page, grant, identity, approved, prepared, review=True, record=record)
             button = await reviewed_payment(page, approved)
         except CheckoutStopped as exc:
             return {"status": str(exc)}

@@ -229,20 +229,36 @@ class BrowserProxyTest(unittest.TestCase):
                              "callback_retry", "callback_acknowledged"} <= set(stages))
             self.assertNotIn(payload["redeem"]["url"], stages)
 
-    def test_wallet_timeout_callback_distinguishes_processing_from_a_click_error(self):
-        """Wallet receives and retries a safe, stage-specific reason while the outcome stays unconfirmed."""
+    def test_wallet_callback_retries_only_allowlisted_failure_reasons(self):
+        """Wallet receives the observed failure reason and retries the same sanitized terminal result."""
+        timeout_receipt = {"status": "reconciliation_required", "actual_amount_minor": 1200}
+        timeout_outcome = {"outcome": "reconciliation_required", "failureCode": "SUBMIT_TIMEOUT", "actualAmountMinor": 1200}
+        identity_receipt = {"status": "aborted", "failure_code": "IDENTITY_INCOMPLETE"}
+        identity_outcome = {"outcome": "aborted", "failureCode": "IDENTITY_INCOMPLETE"}
         cases = {
             "merchant_processing": (
                 [["completion_in_progress", 1796634735000, None], ["merchant_receipt_timeout", 1796634795000, None]],
+                timeout_receipt, timeout_outcome,
                 "Shopify reported order processing in progress. No verified order receipt arrived before the observation deadline.",
             ),
             "browser_click": (
                 [["pay_click_timeout", 1796634735000, None], ["merchant_receipt_timeout", 1796634760000, None]],
+                timeout_receipt, timeout_outcome,
                 "The browser timed out while confirming the Pay button click. The order status is unconfirmed.",
+            ),
+            "buyer_billing_postal": (
+                [["buyer_billing_address_mismatch.postal_code", 1796634735000, None]],
+                identity_receipt, identity_outcome,
+                "Shopify returned a different postal code for the billing address.",
+            ),
+            "untrusted_buyer_field": (
+                [["buyer_form_invalid.private-buyer@example.com", 1796634735000, None]],
+                identity_receipt, identity_outcome,
+                "Browser Proxy could not validate the buyer details for this checkout.",
             ),
         }
         config = ProxyConfig(S2S, WALLET, (VAULT,))
-        for name, (events, reason) in cases.items():
+        for name, (events, worker_result, terminal, reason) in cases.items():
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 database = Path(directory) / "attempts.db"
                 payment_id = f"bpp_{name}"
@@ -253,7 +269,7 @@ class BrowserProxyTest(unittest.TestCase):
                 callbacks = []
 
                 class Transport:
-                    sandbox_id = "fixture-timeout-sandbox"
+                    sandbox_id = "fixture-failed-sandbox"
 
                     def __init__(self):
                         self.files = self.commands = self
@@ -270,8 +286,7 @@ class BrowserProxyTest(unittest.TestCase):
                         if path == TRACE_PATH:
                             return json.dumps({"events": events})
                         if path == RECEIPT_PATH:
-                            return json.dumps({"status": "reconciliation_required", "actual_amount_minor": 1200,
-                                               "failureReason": payload["redeem"]["url"]})
+                            return json.dumps({**worker_result, "failureReason": payload["redeem"]["url"]})
                         raise FileNotFoundError
 
                     def kill(self, **_kwargs):
@@ -284,7 +299,7 @@ class BrowserProxyTest(unittest.TestCase):
                         return httpx.Response(503)
                     acknowledged.set()
                     return httpx.Response(200, json={"status": "ok", "paymentId": payment_id,
-                                                     "paymentStatus": "reconciliation_required", "markedSpent": False})
+                                                     "paymentStatus": terminal["outcome"], "markedSpent": False})
 
                 with patch.object(Sandbox, "create", return_value=Transport()), \
                      patch.object(httpx.AsyncHTTPTransport, "handle_async_request", wallet):
@@ -293,6 +308,5 @@ class BrowserProxyTest(unittest.TestCase):
                         self.assertTrue(rejected.wait(5))
                     with TestClient(app(database, config)):
                         self.assertTrue(acknowledged.wait(5))
-                expected = {"outcome": "reconciliation_required", "failureCode": "SUBMIT_TIMEOUT",
-                            "actualAmountMinor": 1200, "failureReason": reason}
+                expected = {**terminal, "failureReason": reason}
                 self.assertEqual(callbacks, [(payload["callbackUrl"], expected)] * 2)

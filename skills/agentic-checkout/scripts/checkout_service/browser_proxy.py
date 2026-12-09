@@ -27,7 +27,7 @@ from .contract import (
     WALLET_RECEIPT_TIMEOUT, WORKER_TIMEOUT,
 )
 from .contract import checkout_entry_host, checkout_identity, is_hostname
-from .diagnostics import TRACE_PATH, Stage, event, safe_events
+from .diagnostics import IDENTITY_REASONS, TRACE_PATH, Stage, event, safe_events
 from .vault_redeem import expiry_seconds, validate_redeem_url
 
 LOGGER = logging.getLogger(__name__)
@@ -297,11 +297,14 @@ class BrowserProxy:
             code = result.get("failureCode")
             if code:
                 reason = FAILURE_REASONS.get(code, "Browser Proxy could not complete the checkout.")
-                if code == "SUBMIT_TIMEOUT":
-                    stages = {row["stage"] for row in db.execute(
-                        "SELECT stage FROM browser_proxy_events WHERE payment_id=?", (payment_id,),
-                    )}
-                    reason = submission_reason(stages)
+                if code in {"IDENTITY_INCOMPLETE", "SUBMIT_TIMEOUT"}:
+                    stages = [row["stage"] for row in db.execute(
+                        "SELECT stage FROM browser_proxy_events WHERE payment_id=? ORDER BY id DESC", (payment_id,),
+                    )]
+                    if code == "SUBMIT_TIMEOUT":
+                        reason = submission_reason(set(stages))
+                    else:
+                        reason = next((IDENTITY_REASONS[stage] for stage in stages if stage in IDENTITY_REASONS), reason)
                 result = {**result, "failureReason": reason}
             db.execute("""UPDATE browser_proxy_payments SET result=?,callback_at=0,
                        checkout_digest=CASE WHEN ? THEN NULL ELSE checkout_digest END WHERE id=? AND result IS NULL""",

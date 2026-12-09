@@ -106,6 +106,11 @@ LIVE_PURCHASE_CASES = {
     "live_wallet_unsupported_code": {"status": "aborted", "failure_code": "DAVV_INVALID"},
 }
 PURCHASE_REVIEW_CASES = {"purchase_review_steps", "live_review_steps"}
+LIVE_IDENTITY_CASES = {
+    "live_shipping_region_mismatch": "buyer_shipping_address_mismatch.address_region",
+    "live_billing_street_mismatch": "buyer_billing_address_mismatch.street_address",
+    "live_invalid_postal_form": "buyer_form_invalid.postal_code",
+}
 LIVE_RECEIPT_CASES = {
     "live_receipt_in_place": ({"status": "submitted", "order_id": ORDER_ID, "actual_amount_minor": 1234},
                               "merchant_receipt"),
@@ -116,7 +121,7 @@ LIVE_RECEIPT_CASES = {
     "live_receipt_pending": ({"status": "reconciliation_required", "actual_amount_minor": 1234}, "merchant_receipt_timeout"),
 }
 PURCHASE_CASES = {"purchase_approved", "purchase_repriced", *PURCHASE_REVIEW_CASES, *DELIVERY_CHOICE_CASES,
-                  "live_issuer_challenge", *LIVE_PURCHASE_CASES, *LIVE_RECEIPT_CASES}
+                  "live_issuer_challenge", *LIVE_PURCHASE_CASES, *LIVE_RECEIPT_CASES, *LIVE_IDENTITY_CASES}
 ISSUER = "https://issuer.fixture.test"
 DECOY = "https://issuer.fixture.test.foreign.test"
 FIXTURE_CODE = "719042"
@@ -136,7 +141,7 @@ def checkout_document(scenario):
         "shipping_changed": "state.fulfillment.methods[0].groups[0].selected_option_id = 'other'",
     }
     on_fill = changes.get(scenario, "")
-    region_script = "address.address_region = 'NJ';" if scenario == "wrong_region" else ""
+    region_script = "address.address_region = 'NJ';" if scenario in {"wrong_region", "live_shipping_region_mismatch"} else ""
     pay_label = {
         "decline": "Pay now", "wrong_button": "Pay now&#10;$13.34",
         "review_label_mismatch": "Review order&#10;$12.34", "localized_pay": "PAGAR AHORA&#10;$12.34",
@@ -149,7 +154,9 @@ def checkout_document(scenario):
     stale_decline = '<p role="alert">Your card was declined</p>' if scenario == "stale_decline" else ""
     duplicate = '<button id="checkout-pay-button" type="submit">Pay now</button>' if scenario == "ambiguous_payment" else ""
     extra_required = '<label>Tax ID <input required name="taxId"></label>' if scenario == "required_field" else ""
-    separate_billing = scenario in {"distinct_billing", "wrong_billing"}
+    if scenario == "live_invalid_postal_form":
+        extra_required = '<label>Billing postal code <input autocomplete="billing postal-code" required></label>'
+    separate_billing = scenario in {"distinct_billing", "wrong_billing", "live_billing_street_mismatch"}
     three_steps = checkout_flow in {"three_steps", "review_steps"}
     payment_form = "checkout-payment-fixture" if three_steps else "checkout-one-page-form"
     form_visibility = "hidden" if three_steps else ""
@@ -203,7 +210,8 @@ def checkout_document(scenario):
     """ if scenario == "review_state" else ""
     if checkout_flow == "review_steps":
         route_configuration = route_configuration.replace('"shipping", "payment"', '"shipping", "payment", "review"')
-    billing_rewrite = "billing.street_address = address.street_address;" if scenario == "wrong_billing" else ""
+    billing_rewrite = ("billing.street_address = address.street_address;"
+                       if scenario in {"wrong_billing", "live_billing_street_mismatch"} else "")
     delivery_choices = """
         state.fulfillment.methods[0].groups[0].options = [
           {id: "standard", title: "Standard", totals: [{type: "total", amount: 234}]},
@@ -377,6 +385,18 @@ def review_document(scenario):
 
 
 class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
+    async def test_wallet_identity_failures_report_the_field_before_card_redemption(self):
+        """Differentiate Shopify readback from native form validation without touching CardVault."""
+        outcome = {"status": "aborted", "failure_code": "IDENTITY_INCOMPLETE"}
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(args=["--enable-features=WebMCP"])
+            try:
+                for scenario in LIVE_IDENTITY_CASES:
+                    with self.subTest(scenario=scenario):
+                        await self.run_scenario(browser, scenario, outcome)
+            finally:
+                await browser.close()
+
     async def test_issuer_code_continues_only_the_original_checkout(self):
         """Require a bound receipt after one payment submit and one exact-origin issuer form submit."""
         async with async_playwright() as playwright:
@@ -677,13 +697,16 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
                 selections = []
                 profile = {key: value for key, value in PROFILE.items() if key != "payment"}
                 profile["email"] = PROFILE["payment"]["email"]
+                if scenario == "live_billing_street_mismatch":
+                    profile["billing"] = BILLING
                 payload = {
                     "checkout_url": CART_LINK, "checkout_host": urlsplit(SHOP_ORIGIN).netloc,
                     "items": {VARIANT_ID: 1}, "profile": profile, "expires_at": time.time() + 160,
                 }
                 if scenario in PURCHASE_REVIEW_CASES:
                     payload["shipping_options"] = {"shipment_1": {"selected_option_id": "standard"}}
-                live = scenario in LIVE_PURCHASE_CASES or scenario in LIVE_RECEIPT_CASES or scenario == "live_issuer_challenge"
+                live = (scenario in LIVE_PURCHASE_CASES or scenario in LIVE_RECEIPT_CASES
+                        or scenario in LIVE_IDENTITY_CASES or scenario == "live_issuer_challenge")
 
                 async def read_next():
                     self.assertEqual(len(quotes), 1)
@@ -730,13 +753,20 @@ class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
                         payload["three_ds_issuer"] = ISSUER
                     with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", redeem):
                         result = await run_wallet_checkout(page, payload, record=trace, read_code=read_code)
-                    if scenario in {"live_wallet_over_ceiling", "live_wallet_wrong_currency", "live_wallet_expired"}:
+                    if scenario in LIVE_IDENTITY_CASES or scenario in {
+                        "live_wallet_over_ceiling", "live_wallet_wrong_currency", "live_wallet_expired",
+                    }:
                         self.assertEqual(vault_requests, [])
                     else:
                         self.assertEqual(vault_requests, [("POST", REDEEM_URL, None, b"")])
                 else:
                     result = await run_purchase(page, payload, quotes.append, read_next, publish_selection=selections.append)
                 self.assertEqual(result, expected_result, trace.events if live else None)
+                if scenario in LIVE_IDENTITY_CASES:
+                    self.assertIn(LIVE_IDENTITY_CASES[scenario], {stage for stage, _, _ in trace.events})
+                    self.assertEqual(merchant_posts, [])
+                    self.assertEqual(card_inputs, {})
+                    return
                 if scenario == "live_issuer_challenge":
                     self.assertEqual(issuer_submissions, [(f"{ISSUER}/verify", {"code": FIXTURE_CODE})])
                     self.assertEqual(merchant_posts, [f"{CHECKOUT_URL}/complete"])

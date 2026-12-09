@@ -30,6 +30,16 @@ class Stage(StrEnum):
     CALLBACK_RETRY = "callback_retry"
     CALLBACK_ACKNOWLEDGED = "callback_acknowledged"
     CHECKOUT_OPENED = "checkout_opened"
+    BUYER_EMAIL_MISSING = "buyer_email_missing"
+    BUYER_EMAIL_MISMATCH = "buyer_email_mismatch"
+    BUYER_SHIPPING_MODE_MISMATCH = "buyer_shipping_mode_mismatch"
+    BUYER_SHIPPING_ADDRESS_MISSING = "buyer_shipping_address_missing"
+    BUYER_BILLING_ADDRESS_MISSING = "buyer_billing_address_missing"
+    BUYER_BILLING_MODE_MISMATCH = "buyer_billing_mode_mismatch"
+    BUYER_OPT_IN_MISMATCH = "buyer_opt_in_mismatch"
+    BUYER_FORM_INVALID = "buyer_form_invalid"
+    BUYER_FORM_UNAVAILABLE = "buyer_form_unavailable"
+    BUYER_STATE_UNREADABLE = "buyer_state_unreadable"
     QUOTE_VERIFIED = "quote_verified"
     REDEEM_STARTED = "redeem_started"
     REDEEMED = "redeemed"
@@ -70,15 +80,47 @@ class Stage(StrEnum):
 MAX_EVENTS = 64
 TRACE_PATH = "/tmp/fluxa-checkout-diagnostics.json"
 Event = tuple[str, int, int | None]
-STAGES = frozenset(Stage)
+BUYER_FIELD_LABELS = {
+    "first_name": "first name",
+    "last_name": "last name",
+    "street_address": "street address",
+    "extended_address": "address line 2",
+    "address_locality": "city",
+    "address_region": "state or province",
+    "postal_code": "postal code",
+    "address_country": "country",
+    "phone_number": "phone number",
+    "company": "company",
+}
+IDENTITY_REASONS = {
+    Stage.BUYER_EMAIL_MISSING: "The checkout profile has no contact email.",
+    Stage.BUYER_EMAIL_MISMATCH: "Shopify did not retain the approved contact email.",
+    Stage.BUYER_SHIPPING_MODE_MISMATCH: "Shopify's delivery requirements do not match the approved buyer profile.",
+    Stage.BUYER_SHIPPING_ADDRESS_MISSING: "Shopify did not return a single shipping address for verification.",
+    Stage.BUYER_BILLING_ADDRESS_MISSING: "Shopify did not return a single billing address for verification.",
+    Stage.BUYER_BILLING_MODE_MISMATCH: "The approved billing address option was not selected on the Shopify payment form.",
+    Stage.BUYER_OPT_IN_MISMATCH: "The Shopify checkout kept an optional sign-up selected.",
+    Stage.BUYER_FORM_INVALID: "The Shopify payment form has a missing or invalid visible field.",
+    Stage.BUYER_FORM_UNAVAILABLE: "The browser could not recheck the Shopify payment form.",
+    Stage.BUYER_STATE_UNREADABLE: "The browser could not read the Shopify buyer details for verification.",
+    **{
+        f"buyer_{scope}_address_mismatch.{field}": f"Shopify returned a different {label} for the {scope} address."
+        for scope in ("shipping", "billing") for field, label in BUYER_FIELD_LABELS.items()
+    },
+    **{
+        f"buyer_form_invalid.{field}": f"The Shopify payment form marks the {label} field as missing or invalid."
+        for field, label in {**BUYER_FIELD_LABELS, "email": "contact email"}.items()
+    },
+}
+STAGES = frozenset(Stage) | frozenset(IDENTITY_REASONS)
 
 
 class Record(Protocol):
-    def __call__(self, stage: Stage, status: int | None = None) -> None: ...
+    def __call__(self, stage: str, status: int | None = None) -> None: ...
 
 
-def event(stage: Stage, status: int | None = None) -> Event:
-    return stage.value, time.time_ns() // 1_000_000, status
+def event(stage: str, status: int | None = None) -> Event:
+    return str(stage), time.time_ns() // 1_000_000, status
 
 
 def safe_events(raw) -> list[Event]:
@@ -97,7 +139,7 @@ def safe_events(raw) -> list[Event]:
     return events
 
 
-def no_trace(_stage: Stage, _status: int | None = None) -> None:
+def no_trace(_stage: str, _status: int | None = None) -> None:
     pass
 
 
@@ -106,7 +148,7 @@ class CheckoutTrace:
         self.events: list[Event] = []
         self.publish = publish
 
-    def __call__(self, stage: Stage, status: int | None = None) -> None:
+    def __call__(self, stage: str, status: int | None = None) -> None:
         if len(self.events) < MAX_EVENTS:
             self.events.append(event(stage, status))
             try:

@@ -52,6 +52,7 @@ async def prepare_quote(
         raise CheckoutStopped("checkout_unavailable")
     guest = Guest.from_profile(profile, normalize_guest_profile(profile))
     if not guest.email:
+        record(Stage.BUYER_EMAIL_MISSING)
         raise CheckoutStopped("identity_incomplete")
 
     entry_url = payload["checkout_url"]
@@ -108,11 +109,13 @@ async def prepare_quote(
         profile = {**profile, "delivery": {}, "billing": {**profile["billing"], "same_as_delivery": False}}
         guest = Guest.from_profile(profile, normalize_guest_profile(profile))
     if bool(method) != bool(guest.delivery):
+        record(Stage.BUYER_SHIPPING_MODE_MISMATCH)
         raise CheckoutStopped("identity_incomplete")
     if not guest.contact_matches(state, method):
-        state = await update_guest(page, identity, state, guest, None, **scope)
+        state = await update_guest(page, identity, state, guest, None, record=record, **scope)
     if route == "information":
         if not await opt_out(page, fill=True):
+            record(Stage.BUYER_OPT_IN_MISMATCH)
             raise CheckoutStopped("identity_incomplete")
         state = await navigate(step)
 
@@ -136,7 +139,7 @@ async def prepare_quote(
     groups = approved_groups(method, shipping)
     if groups is None:
         raise ShippingChoiceRequired(options)
-    state = await update_guest(page, identity, state, guest, groups, **scope)
+    state = await update_guest(page, identity, state, guest, groups, record=record, **scope)
     step = checkout_step(state)
     if step and step[0] == "shipping":
         state = await navigate(step)
@@ -157,11 +160,13 @@ async def prepare_quote(
 
     state, _ = await snapshot()
     if not guest.matches(state, shipping_method(state)):
-        state = await update_guest(page, identity, state, guest, groups, **scope)
-    if not await form_matches(form, delivery=bool(guest.delivery), same_address=guest.same_as_delivery, fill=True):
+        state = await update_guest(page, identity, state, guest, groups, record=record, **scope)
+    if not await form_matches(
+        form, delivery=bool(guest.delivery), same_address=guest.same_as_delivery, fill=True, record=record,
+    ):
         raise CheckoutStopped("identity_incomplete")
     state, observed = await snapshot()
-    approved_details(state, guest, shipping)
+    approved_details(state, guest, shipping, record=record)
     step = checkout_step(state)
     if (current_route(page) != payment_route or (step and step[0] != "payment")
             or state["status"] not in {"incomplete", "ready_for_complete"}
@@ -205,7 +210,7 @@ async def run_wallet_checkout(page: Page, payload: dict, *, record: Record = no_
             _, grant, quoted = await prepare_quote(page, payload, expires_at, shipping_required, record=record)
             identity = checkout_identity(grant.checkout_url)
             state, observed = await approved_checkout(page, grant, identity, quoted.checkout_id)
-            approved_details(state, quoted.guest, grant.shipping_options)
+            approved_details(state, quoted.guest, grant.shipping_options, record=record)
             actual = observed.total
             if observed.currency != payload["currency"]:
                 return {"status": "aborted", "failure_code": "CURRENCY_MISMATCH"}
@@ -223,7 +228,7 @@ async def run_wallet_checkout(page: Page, payload: dict, *, record: Record = no_
             record(Stage.CARD_FILL_STARTED)
             status, prepared = await fill_payment(
                 page, grant, identity, quoted.guest, quoted.checkout_id, form, data, quoted.route,
-                quoted=quoted, live_card=True,
+                quoted=quoted, live_card=True, record=record,
             )
     except (CheckoutStopped, RedemptionFailed) as exc:
         return {"status": "aborted", "failure_code": str(exc).upper()}

@@ -6,6 +6,8 @@ from unicodedata import normalize
 
 from shopify.security import normalize_text
 
+from .diagnostics import Stage
+
 ADDRESS_FIELDS = {
     "first_name": "first_name", "last_name": "last_name", "address1": "street_address",
     "address2": "extended_address", "city": "address_locality", "state": "address_region",
@@ -33,13 +35,14 @@ def address_value(field: str, value: str) -> str:
     return text
 
 
-def address_matches(actual: dict, approved: dict) -> bool:
-    return isinstance(actual, dict) and all(
-        address_value(field, actual.get(field)) == address_value(field, value)
+def address_difference(actual: dict, approved: dict) -> str | None:
+    return next((
+        field
         for field, value in approved.items()
         # Shopify can derive an omitted region from the supplied address.
-        if field != "address_region" or value
-    )
+        if (field != "address_region" or value)
+        and address_value(field, actual.get(field)) != address_value(field, value)
+    ), None)
 
 
 def shipping_method(state: dict) -> dict:
@@ -166,19 +169,35 @@ class Guest:
             update["declared_fields"] = declared
         return update
 
-    def contact_matches(self, state: dict, method: dict) -> bool:
+    def contact_issue(self, state: dict, method: dict) -> str | None:
         if state.get("buyer", {}).get("email", "").casefold() != self.email.casefold():
-            return False
-        destinations = method.get("destinations", [])
-        if self.delivery and (len(destinations) != 1 or not address_matches(destinations[0], self.delivery)):
-            return False
-        return bool(self.delivery) == bool(method)
+            return Stage.BUYER_EMAIL_MISMATCH
+        if bool(self.delivery) != bool(method):
+            return Stage.BUYER_SHIPPING_MODE_MISMATCH
+        if self.delivery:
+            destinations = method.get("destinations", [])
+            if len(destinations) != 1 or not isinstance(destinations[0], dict):
+                return Stage.BUYER_SHIPPING_ADDRESS_MISSING
+            if field := address_difference(destinations[0], self.delivery):
+                return f"buyer_shipping_address_mismatch.{field}"
+        return None
+
+    def contact_matches(self, state: dict, method: dict) -> bool:
+        return self.contact_issue(state, method) is None
+
+    def identity_issue(self, state: dict, method: dict) -> str | None:
+        if issue := self.contact_issue(state, method):
+            return issue
+        instruments = state.get("payment", {}).get("instruments", [])
+        billing = instruments[0].get("billing_address") if len(instruments) == 1 else None
+        if not isinstance(billing, dict):
+            return Stage.BUYER_BILLING_ADDRESS_MISSING
+        if field := address_difference(billing, self.billing):
+            return f"buyer_billing_address_mismatch.{field}"
+        if any(field.get("value") is not False for field in state.get("declared_fields", [])
+               if field.get("key") == "shop_pay_sign_up"):
+            return Stage.BUYER_OPT_IN_MISMATCH
+        return None
 
     def matches(self, state: dict, method: dict) -> bool:
-        if not self.contact_matches(state, method):
-            return False
-        instruments = state.get("payment", {}).get("instruments", [])
-        if len(instruments) != 1 or not address_matches(instruments[0].get("billing_address"), self.billing):
-            return False
-        return all(field.get("value") is False for field in state.get("declared_fields", [])
-                   if field.get("key") == "shop_pay_sign_up")
+        return self.identity_issue(state, method) is None

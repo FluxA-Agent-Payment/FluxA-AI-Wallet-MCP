@@ -7,6 +7,7 @@ from playwright.async_api import ElementHandle, Error, Locator, Page
 from shopify.security import digits, normalize_text
 
 from .contract import PCI_HOST
+from .diagnostics import Record, Stage, no_trace
 
 PAY_BUTTON = 'button#checkout-pay-button[type="submit"]'
 FORM = f"form#checkout-one-page-form, form:has({PAY_BUTTON})"
@@ -14,6 +15,13 @@ CARD_METHOD = 'input[type="radio"][id$="-creditCards"]'
 CARD_FIELDS = {
     "number": "card_number", "expiry": "card_exp",
     "verification_value": "card_cvc", "name": "card_name",
+}
+FORM_FIELDS = {
+    "email": "email", "given-name": "first_name", "family-name": "last_name",
+    "street-address": "street_address", "address-line1": "street_address", "address-line2": "extended_address",
+    "address-level1": "address_region", "address-level2": "address_locality", "postal-code": "postal_code",
+    "country": "address_country", "country-name": "address_country", "tel": "phone_number",
+    "tel-national": "phone_number", "organization": "company",
 }
 TEST_GATEWAY = re.compile(
     r"\b(?:test payment gateway|bogus gateway|(?:payment gateway|store) is in test mode|accepting test orders only)\b",
@@ -53,7 +61,9 @@ PAYMENT_ACTIONS = {
 }
 
 
-async def form_matches(form: Locator, *, delivery: bool, same_address: bool, fill: bool) -> bool:
+async def form_matches(
+    form: Locator, *, delivery: bool, same_address: bool, fill: bool, record: Record = no_trace,
+) -> bool:
     if delivery:
         modes = form.locator('input[name="billing_address_selector"][type="radio"]').filter(visible=True)
         checkbox = form.locator('input#billingAddressCheckbox[type="checkbox"]').filter(visible=True)
@@ -63,17 +73,27 @@ async def form_matches(form: Locator, *, delivery: bool, same_address: bool, fil
             suffixes = ("shipping_address", "shipping") if same_address else ("custom_billing_address", "custom")
             if (await chosen.count() != 1
                     or await chosen.get_attribute("id") not in {f"billing_address_selector-{suffix}" for suffix in suffixes}):
+                record(Stage.BUYER_BILLING_MODE_MISMATCH)
                 return False
         elif checkbox_count != 1:
+            record(Stage.BUYER_BILLING_MODE_MISMATCH)
             return False
         if checkbox_count and (checkbox_count != 1 or await checkbox.is_checked() != same_address):
+            record(Stage.BUYER_BILLING_MODE_MISMATCH)
             return False
     if not await opt_out(form, fill=fill):
+        record(Stage.BUYER_OPT_IN_MISMATCH)
         return False
-    return await form.evaluate("""form => ![...form.elements].some(el =>
-        el.getClientRects().length && ((el.willValidate && !el.validity.valid)
-            || el.getAttribute('aria-invalid') === 'true'))
-    """)
+    invalid_field = await form.evaluate(r"""form => {
+        const input = [...form.elements].find(el => el.getClientRects().length
+            && ((el.willValidate && !el.validity.valid) || el.getAttribute('aria-invalid') === 'true'));
+        return input ? (input.getAttribute('autocomplete') ?? '').trim().toLowerCase().split(/\s+/).at(-1) : null;
+    }""")
+    if invalid_field is not None:
+        field = FORM_FIELDS.get(invalid_field)
+        record(f"buyer_form_invalid.{field}" if field else Stage.BUYER_FORM_INVALID)
+        return False
+    return True
 
 
 async def opt_out(surface: Page | Locator, *, fill: bool) -> bool:
