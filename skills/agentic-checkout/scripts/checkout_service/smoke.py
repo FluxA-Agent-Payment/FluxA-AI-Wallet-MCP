@@ -8,6 +8,7 @@ from uuid import UUID
 from .api import create_app
 from .browser_proxy import ProxyConfig
 from .contract import CheckoutGrant, PreviewStore, TestStore, checkout_entry_host
+from .merchant_ucp import MerchantConfig
 from .purchase import PurchaseMerchant
 
 
@@ -57,6 +58,12 @@ def app():
         "bearer_token": os.environ["CHECKOUT_SERVICE_TOKEN"],
         "database": Path(os.environ["CHECKOUT_ATTEMPTS_DB"]),
         "template": os.environ.get("CHECKOUT_E2B_TEMPLATE"),
+        "offer_merchants": tuple(MerchantConfig(
+            merchant["origin"], merchant["name"], tuple(merchant.get("api_origins", ())),
+            tuple(merchant.get("checkout_origins", ())),
+        ) for merchant in json.loads(os.environ.get("CHECKOUT_UCP_MERCHANTS", "[]"))),
+        "offer_agent_profile": os.environ.get("CHECKOUT_UCP_AGENT_PROFILE"),
+        "offer_shop_catalog": os.environ.get("CHECKOUT_OFFER_SHOP_CATALOG", "true").lower() == "true",
     }
     if "CHECKOUT_TEST_URL" not in os.environ:
         return create_app(

@@ -79,6 +79,7 @@ export type Offer = {
   merchant: string;
   merchant_name: string;
   title: string;
+  variant_title?: string;
   options: Array<{ name: string; label: string }>;
   /** Amount in the currency's minor units. */
   price: { amount: number; currency: string };

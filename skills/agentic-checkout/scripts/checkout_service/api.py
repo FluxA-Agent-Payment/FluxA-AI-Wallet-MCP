@@ -199,11 +199,15 @@ def create_app(
     purchase_events: tuple[str, str] | None = None,
     purchase_shop_session: Callable[[UUID], ShopSession | None] | None = None,
     browser_proxy_config=None,
+    offer_merchants=(),
+    offer_agent_profile: str | None = None,
+    offer_shop_catalog: bool = True,
 ) -> FastAPI:
     """Connect the API to the purchase approval, profile, vault and Shopify receipt ports."""
     from .purchase import PurchaseFlow, mount_purchase_routes, validate_merchants
     from .purchase_events import EventDelivery, apply_shopify_event
     from .browser_proxy import BrowserProxy, mount_browser_proxy
+    from .offers import Offers, mount_offer_routes
 
     preview_stores = dict(preview_stores or {})
     test_stores = dict(test_stores)
@@ -503,6 +507,7 @@ def create_app(
 
     mount_purchase_routes(app, require_service, flow, preview_stores, shop_purchases)
     mount_browser_proxy(app, proxy)
+    mount_offer_routes(app, require_service, Offers(attempts, offer_merchants, offer_agent_profile, offer_shop_catalog))
 
     @app.post("/webhooks/shopify/orders")
     async def shopify_order(request: Request):

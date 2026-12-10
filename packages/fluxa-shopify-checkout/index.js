@@ -40,7 +40,7 @@ function isCatalogResult(result, status) {
 function isOfferSearchResult(result, status) {
   return status === 200 && typeof result?.partial === "boolean" && Array.isArray(result.offers)
     && result.offers.every(offer => isUuid(offer?.offer_id) && typeof offer.merchant === "string"
-      && typeof offer.merchant_name === "string" && typeof offer.title === "string"
+      && typeof offer.merchant_name === "string" && typeof offer.title === "string" && isOptionalString(offer.variant_title)
       && Array.isArray(offer.options) && offer.options.every(option =>
         typeof option?.name === "string" && typeof option.label === "string")
       && Number.isSafeInteger(offer.price?.amount) && offer.price.amount >= 0
@@ -198,7 +198,7 @@ export class ShopifyCheckoutClient {
   async quoteOffer({ offerId, quantity, requestId, checkoutId, delivery }) {
     return this.#request("offers/quote", "POST", {
       offer_id: offerId, quantity, request_id: requestId, checkout_id: checkoutId, delivery,
-    }, (result, status) => isOfferQuote(result, status, checkoutId));
+    }, (result, status) => isOfferQuote(result, status, checkoutId ?? requestId));
   }
 
   async searchCatalog({ query, country, currency, limit, cursor }) {

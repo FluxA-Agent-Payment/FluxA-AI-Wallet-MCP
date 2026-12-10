@@ -29,11 +29,14 @@ class ShopRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class CatalogSearchRequest(ShopRequest):
+class CatalogQuery(ShopRequest):
     query: str = Field(max_length=256, pattern=r"\S")
     country: Country
     currency: Currency
     limit: int = Field(default=10, ge=1, le=50)
+
+
+class CatalogSearchRequest(CatalogQuery):
     cursor: str | None = Field(default=None, min_length=1, max_length=2048)
 
 

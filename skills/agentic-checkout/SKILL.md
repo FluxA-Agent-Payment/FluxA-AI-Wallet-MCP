@@ -14,6 +14,8 @@ Use this skill as the release-grade operator runbook for checkout automation. It
 
 ## Hosted Shopify purchases
 
+To search across the Shop catalog and registered UCP merchants, call the `buy` MCP tool with `search_offers`. Select a returned `offer_id` and call `quote_offer` with the desired quantity. Present the merchant's quote and use its `checkout_url` to continue. See [Offer search and checkout quotes](references/shopify-e2b-service.md#offer-search-and-checkout-quotes).
+
 Use the private checkout service to discover Shopify products. For Wallet-authorized browser payments, submit the merchant's Shopify checkout URL and the final amount to Wallet using the approved mandate. Wallet dispatches the payment to E2B and exposes the merchant receipt through its payment status endpoint. See [Wallet Browser Proxy](references/wallet-browser-handoff.md).
 
 In the Shop catalog channel, start a native Shopify checkout. The buyer can pay at the merchant's checkout. When a connected Shop account has a ready checkout and offers a payment method, the agent can confirm the buyer's chosen method against the current quote. Read the same purchase for the Shopify receipt. See [Shopify checkout service](references/shopify-e2b-service.md#purchase-from-the-shop-catalog). The `buy` MCP tool, the Node SDK, and the demo page use the same workflow.
