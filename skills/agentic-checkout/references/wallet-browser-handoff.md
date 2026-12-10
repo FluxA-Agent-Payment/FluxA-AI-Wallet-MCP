@@ -12,6 +12,9 @@ Wallet 发起并管理已授权的 VIC 支付。Browser Proxy 在 E2B 浏览器�
 | Browser Proxy 的 `CARDVAULT_ALLOWED_HOSTS` | `api.cardvault.fluxapay-qa.xyz` |
 | 双向凭据 | 同一个 QA `BROWSER_PROXY_S2S_TOKEN`，通过运行时密钥配置交付 |
 | 可选 `BROWSER_PROXY_SHOPIFY_HOSTS` | 以空格分隔的 Shopify 自定义结账主机 |
+| 可选 `BROWSER_PROXY_SHOPIFY_CHECKOUT_REDIRECTS` | JSON 对象，键为已验证的 `.myshopify.com` 店铺入口，值为同一商户的精确结账域名 |
+
+跨域映射仅用于 Wallet 授权的 Shopify `/cart/c/…` 链接。例如 `{"sample-shop.myshopify.com":"checkout.sample-brand.example"}` 允许该购物车在店铺原域名或指定结账域名打开。通过 Shopify 商家配置或已验证的商家结账链路确认域名归属后再登记。Wallet 仍需授权入口域名。原生 `/checkouts/…` 链接继续绑定原域名和结账会话。发布此配置时同步更新服务镜像和 E2B 浏览器模板。
 
 ## 接口与执行
 

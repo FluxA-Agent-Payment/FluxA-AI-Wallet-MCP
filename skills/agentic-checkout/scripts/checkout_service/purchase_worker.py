@@ -58,6 +58,7 @@ async def prepare_quote(
     entry_url = payload["checkout_url"]
     resolved = await resolve_checkout(
         page, entry_url, payload["checkout_host"], profile.get("storefront_password"), export_storage=False,
+        allow_cart_entry_host=wallet_push,
     )
     if resolved["status"] != "resolved":
         raise CheckoutStopped(resolved["status"])

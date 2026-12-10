@@ -144,6 +144,7 @@ class ProxyConfig:
     vault_hosts: tuple[str, ...]
     checkout_hosts: tuple[str, ...] = ()
     issuer_hosts: tuple[str, ...] = ()
+    checkout_redirects: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self):
         url = urlsplit(self.wallet_base)
@@ -151,6 +152,13 @@ class ProxyConfig:
                 or url.scheme != "https" or not is_hostname(url.netloc) or self.wallet_base != f"https://{url.netloc}"
                 or not self.vault_hosts or not all(map(is_hostname, (*self.vault_hosts, *self.checkout_hosts, *self.issuer_hosts)))):
             raise ValueError("Configure the Browser Proxy token, HTTPS Wallet origin and exact CardVault hosts.")
+        redirects = dict(self.checkout_redirects)
+        reserved = {*SHOPIFY_HOSTS, *self.vault_hosts, *self.issuer_hosts, url.netloc}
+        if (len(redirects) != len(self.checkout_redirects) or len(set(redirects.values())) != len(redirects)
+                or any(not entry.endswith(".myshopify.com") or target.endswith(".myshopify.com")
+                       or not is_hostname(entry) or not is_hostname(target) or entry in reserved or target in reserved
+                       for entry, target in redirects.items())):
+            raise ValueError("Configure unique Shopify storefronts and exact, merchant-owned checkout destinations.")
 
     def callback(self, payment_id):
         return f"{self.wallet_base}{PUSH_PATH}/{payment_id}/finalize"
@@ -338,7 +346,9 @@ class BrowserProxy:
             sandbox_key = "wallet-" + sha256(payment_id.encode()).hexdigest()
             issuer = payload.get("three_ds_issuer")
             issuer_hosts = (urlsplit(issuer).hostname,) if issuer else ()
-            sandbox = open_sandbox(self.template, self.digest, (payload["checkout_host"], payload["vault_host"], *SHOPIFY_HOSTS, *issuer_hosts),
+            entry_host = checkout_entry_host(payload["checkout_url"])
+            sandbox = open_sandbox(self.template, self.digest,
+                                   (entry_host, payload["checkout_host"], payload["vault_host"], *SHOPIFY_HOSTS, *issuer_hosts),
                                    sandbox_key, expires_at=payload["expires_at"])
             self.record(payment_id, Stage.SANDBOX_STARTED)
             worker = start_worker(sandbox, "purchase_worker", max(1, int(deadline - time.time())))
@@ -508,8 +518,10 @@ def mount_browser_proxy(app, proxy):
             stage = Stage.INVALID_CHECKOUT_URL
             host = checkout_entry_host(payment.checkoutUrl)
             entry_path = urlsplit(payment.checkoutUrl).path
+            checkout_host = host
             if entry_path.startswith("/cart/c/"):
                 checkout_token = entry_path.rstrip("/").rsplit("/", 1)[-1]
+                checkout_host = dict(proxy.config.checkout_redirects).get(host, host)
             else:
                 _, checkout_token = checkout_identity(payment.checkoutUrl)
             stage = Stage.INVALID_MERCHANT_SCOPE
@@ -520,7 +532,7 @@ def mount_browser_proxy(app, proxy):
             if not host.endswith(".myshopify.com") and host not in proxy.config.checkout_hosts:
                 raise ValueError("Unsupported merchant host.")
             issuer_host = payment.threeDSIssuerHost
-            if issuer_host is not None and (issuer_host == host or issuer_host not in proxy.config.issuer_hosts):
+            if issuer_host is not None and (issuer_host in {host, checkout_host} or issuer_host not in proxy.config.issuer_hosts):
                 raise ValueError("Unsupported issuer host.")
             stage = Stage.INVALID_VAULT_ORIGIN
             vault_host = urlsplit(payment.redeem.url).netloc
@@ -540,7 +552,7 @@ def mount_browser_proxy(app, proxy):
         billing = profile["billing"]
         name = payment.cardholderName or f"{billing['first_name']} {billing['last_name']}"
         payload = {
-            "card_mode": WALLET_PUSH_MODE, "checkout_url": payment.checkoutUrl, "checkout_host": host,
+            "card_mode": WALLET_PUSH_MODE, "checkout_url": payment.checkoutUrl, "checkout_host": checkout_host,
             "profile": profile, "cardholder_name": name, "expected_amount_minor": payment.expectedAmountMinor,
             "currency": payment.currency, "expires_at": expires_at, "redeem_url": payment.redeem.url, "vault_host": vault_host,
         }

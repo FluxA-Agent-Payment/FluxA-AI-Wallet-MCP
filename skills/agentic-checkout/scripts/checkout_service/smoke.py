@@ -38,6 +38,7 @@ def app():
         tuple(os.environ.get("CARDVAULT_ALLOWED_HOSTS", "").split()),
         tuple(os.environ.get("BROWSER_PROXY_SHOPIFY_HOSTS", "").split()),
         tuple(os.environ.get("BROWSER_PROXY_3DS_ISSUER_HOSTS", "").split()),
+        checkout_redirects=tuple(json.loads(os.environ.get("BROWSER_PROXY_SHOPIFY_CHECKOUT_REDIRECTS", "{}")).items()),
     ) if proxy_token else None
 
     def purchase_credentials(_, host, country):

@@ -108,8 +108,12 @@ async def run_preview(
 
 async def resolve_checkout(
     page: Page, checkout_url: str, checkout_host: str, storefront_password: str | None, *, export_storage: bool = True,
+    allow_cart_entry_host: bool = False,
 ) -> dict:
     entry_host = checkout_entry_host(checkout_url)
+    checkout_hosts = {checkout_host}
+    if allow_cart_entry_host and urlsplit(checkout_url).path.startswith("/cart/c/"):
+        checkout_hosts.add(entry_host)
     try:
         response = await page.goto(checkout_url, wait_until="domcontentloaded", timeout=25_000)
         current = urlsplit(page.url)
@@ -126,7 +130,7 @@ async def resolve_checkout(
         if ((response and response.status in {403, 429}) or looks_like_security_verification(text)
                 or urlsplit(page.url).path == "/password"):
             return {"status": "manual_verification"}
-        if checkout_identity(page.url)[0] == checkout_host:
+        if checkout_identity(page.url)[0] in checkout_hosts:
             if export_storage:
                 await page.context.storage_state(path=RESOLVED_STORAGE)
             return {"status": "resolved", "checkout_url": page.url}
