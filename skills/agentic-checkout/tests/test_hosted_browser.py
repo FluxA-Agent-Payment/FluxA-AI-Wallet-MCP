@@ -1,6 +1,7 @@
 """Exercise the public hosted worker with Chromium and synthetic checkout responses."""
 
 import asyncio
+import base64
 import json
 import time
 import unittest
@@ -399,6 +400,78 @@ def review_document(scenario):
 
 
 class HostedBrowserTest(unittest.IsolatedAsyncioTestCase):
+    async def test_wallet_cart_redirect_binds_approved_host_and_preserves_native_identity(self):
+        """A cart link may resolve on a bound merchant host. A native checkout keeps its token."""
+        checkout_host = "store.fixture.test"
+        checkout_path = urlsplit(CHECKOUT_URL).path
+        canonical_checkout = f"https://{checkout_host}{checkout_path}"
+        approved = {"status": "aborted", "failure_code": "AMOUNT_EXCEEDED", "actual_amount_minor": 1234}
+        rejected = {"status": "aborted", "failure_code": "CHECKOUT_UNAVAILABLE"}
+        cases = {
+            "cart_to_configured_host": (CART_LINK, canonical_checkout, approved),
+            "cart_to_entry_host": (CART_LINK, CHECKOUT_URL, approved),
+            "cart_to_other_merchant": (CART_LINK, f"https://other.myshopify.com{checkout_path}", rejected),
+            "native_token_changed": (canonical_checkout, canonical_checkout.replace("/fixture/", "/other/"), rejected),
+        }
+        profile = {key: value for key, value in PROFILE.items() if key != "payment"}
+        profile["email"] = PROFILE["payment"]["email"]
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(args=[
+                "--enable-features=WebMCP", "--host-resolver-rules=MAP * ~NOTFOUND",
+            ])
+            try:
+                for scenario, (entry_url, destination, expected) in cases.items():
+                    with self.subTest(scenario=scenario):
+                        context = await browser.new_context(locale="en-US", service_workers="block", accept_downloads=False)
+                        try:
+                            page = await context.new_page()
+                            page.set_default_timeout(5_000)
+                            session = await context.new_cdp_session(page)
+
+                            async def respond(event):
+                                request = event["request"]
+                                url = request["url"]
+                                args = {"requestId": event["requestId"]}
+                                if request["method"] == "GET" and url == entry_url:
+                                    args.update(responseCode=302, responseHeaders=[{"name": "Location", "value": destination}])
+                                elif request["method"] == "GET" and url in documents:
+                                    args.update(
+                                        responseCode=200, responseHeaders=[{"name": "Content-Type", "value": "text/html"}],
+                                        body=base64.b64encode(documents[url].encode()).decode(),
+                                    )
+                                else:
+                                    await session.send("Fetch.failRequest", {**args, "errorReason": "BlockedByClient"})
+                                    return
+                                await session.send("Fetch.fulfillRequest", args)
+
+                            documents = {
+                                destination: checkout_document("live_wallet_over_ceiling").replace(CHECKOUT_URL, destination),
+                                **{f"{PAYMENT_ORIGIN}/{field}": f'<input aria-label="{escape(title)}" autocomplete="{autocomplete}">'
+                                   for field, (title, autocomplete, _) in PAYMENT_FIELDS.items()},
+                            }
+                            # Chromium Fetch intercepts requests on both sides of the redirect.
+                            session.on("Fetch.requestPaused", respond)
+                            await session.send("Fetch.enable")
+                            posts = []
+                            page.on("request", lambda request: posts.append(request.url) if request.method == "POST" else None)
+                            payload = {
+                                "checkout_url": entry_url, "checkout_host": checkout_host, "profile": profile,
+                                "card_mode": "wallet_push", "expected_amount_minor": 1233, "currency": "USD",
+                                "expires_at": time.time() + 30,
+                            }
+                            trace = CheckoutTrace(lambda _: None)
+                            result = await run_wallet_checkout(page, payload, record=trace)
+                            self.assertEqual(page.url, destination)
+                            self.assertEqual(result, expected)
+                            if expected == rejected:
+                                self.assertEqual(await page.locator("#email").input_value(), "")
+                            self.assertNotIn("redeem_started", {stage for stage, _, _ in trace.events})
+                            self.assertEqual(posts, [])
+                        finally:
+                            await context.close()
+            finally:
+                await browser.close()
+
     async def test_wallet_identity_failures_report_the_field_before_card_redemption(self):
         """Accept an equivalent prefecture and report changed or invalid buyer fields before redemption."""
         outcome = {"status": "aborted", "failure_code": "IDENTITY_INCOMPLETE"}
