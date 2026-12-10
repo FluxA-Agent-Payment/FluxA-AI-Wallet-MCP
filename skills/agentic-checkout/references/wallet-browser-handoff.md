@@ -2,15 +2,20 @@
 
 Wallet 发起并管理已授权的 VIC 支付。Browser Proxy 在 E2B 浏览器内执行 Shopify 网页结账。优先传入 Shopify Storefront API 返回的 `checkoutUrl`（`/cart/c/…`，保留查询参数）。E2B 打开链接后绑定同一商户的原生结账会话。服务也接受可在新浏览器直接使用的原生 `/checkouts/…` 链接。支持 `*.myshopify.com` 和部署方配置的 Shopify 自定义结账域名。
 
-## QA 配置
+## 环境配置
 
-| 配置 | 值 |
+公网地址 `https://checkout.fluxapay-qa.xyz` 上的 `/v1/browser-proxy/payments` 接入生产 Browser Proxy。搜索和报价使用 QA 服务。
+
+| 配置 | QA Browser Proxy | 公网 Browser Proxy |
+| --- | --- | --- |
+| Wallet 的 `BROWSER_PROXY_BASE_URL` | 指向接入 QA Browser Proxy 的环境专用地址 | `https://checkout.fluxapay-qa.xyz` |
+| Browser Proxy 的 `FLUXA_WALLET_BASE_URL` | `https://walletapi.fluxapay-qa.xyz` | `https://walletapi.fluxapay.xyz` |
+| Wallet 的 `BROWSER_PROXY_CALLBACK_BASE_URL` | `https://walletapi.fluxapay-qa.xyz` | `https://walletapi.fluxapay.xyz` |
+| Browser Proxy 的 `CARDVAULT_ALLOWED_HOSTS` | `api.cardvault.fluxapay-qa.xyz` | `api.cardvault.fluxapay.xyz` |
+
+| 共用配置 | 用途 |
 | --- | --- |
-| Wallet 的 `BROWSER_PROXY_BASE_URL` | `https://checkout.fluxapay-qa.xyz` |
-| Browser Proxy 的 `FLUXA_WALLET_BASE_URL` | `https://walletapi.fluxapay-qa.xyz` |
-| Wallet 的 `BROWSER_PROXY_CALLBACK_BASE_URL` | `https://walletapi.fluxapay-qa.xyz` |
-| Browser Proxy 的 `CARDVAULT_ALLOWED_HOSTS` | `api.cardvault.fluxapay-qa.xyz` |
-| 双向凭据 | 同一个 QA `BROWSER_PROXY_S2S_TOKEN`，通过运行时密钥配置交付 |
+| 双向凭据 | Wallet 和 Browser Proxy 使用所属环境的同一个 `BROWSER_PROXY_S2S_TOKEN`，通过运行时密钥配置交付 |
 | 可选 `BROWSER_PROXY_SHOPIFY_HOSTS` | 以空格分隔的 Shopify 自定义结账主机 |
 | 可选 `BROWSER_PROXY_SHOPIFY_CHECKOUT_REDIRECTS` | JSON 对象，键为已验证的 `.myshopify.com` 店铺入口，值为同一商户的精确结账域名 |
 
@@ -51,4 +56,4 @@ Wallet 付款提交后的默认回执等待为 25 秒。Shopify 在窗口内返�
 
 ## QA 验收
 
-先核对公网入口的 S2S 鉴权和错误负载拦截。由 Wallet 使用获批测试买家、测试 Mandate 和兼容的 Shopify 收单路径发起一笔，核对 Wallet 的 `markedSpent`、Shopify 订单和实付金额。另用低于页面总额的授权限额确认未兑换、未下单，并核对重复推单及回调对账行为。
+先在 QA Browser Proxy 入口核对 S2S 鉴权和错误负载拦截。由 QA Wallet 使用获批测试买家、测试 Mandate 和兼容的 Shopify 收单路径发起一笔，核对 Wallet 的 `markedSpent`、Shopify 订单和实付金额。另用低于页面总额的授权限额确认未兑换、未下单，并核对重复推单及回调对账行为。

@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="FluxA Checkout 使用指南，从 Shopify 商品搜索、结账报价、授权下单到订单回执，附实际演示和 Agent 接入示例。">
+  <title>Checkout 使用指南 · FluxA</title>
+  <link rel="stylesheet" href="./guide.css">
+  <script src="./guide.js" defer></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">跳到使用指南</a>
+  <header class="topbar">
+    <div class="shell">
+      <a class="brand" href="#top" aria-label="FluxA Checkout 使用指南"><span class="brand-icon" aria-hidden="true"></span><strong>FluxA Checkout</strong></a>
+      <nav class="top-links" aria-label="快捷入口">
+        <a class="button" href="#integration">开发者接入</a>
+        <a class="button primary" href="https://checkout.fluxapay-qa.xyz/shopping-demo/">打开购物演示 <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell" id="main">
+    <section class="hero" aria-labelledby="title">
+      <div class="hero-grid">
+        <div class="hero-copy">
+          <p class="kicker">FluxA QA</p>
+          <h1 id="title">Checkout 使用指南</h1>
+          <p>让智能体（Agent）在 Shopify 找商品、拿报价，并按买家授权下单。先看实际测试，再跟着步骤完成一次结账。</p>
+          <div class="hero-actions">
+            <a class="button primary" href="#quickstart">开始试用 <span aria-hidden="true">↓</span></a>
+            <a class="button secondary" href="#integration">接入你的 Agent</a>
+          </div>
+        </div>
+        <figure class="recording" id="recording">
+          <video controls playsinline preload="metadata" poster="../media/recording-poster.png" width="1400" height="900" aria-label="Codex 通过 FluxA 完成 Shopify 测试下单的三轮对话">
+            <source src="../media/agent-checkout.mp4" type="video/mp4">
+            请使用下方链接下载录屏。
+          </video>
+          <figcaption><span>Codex 实测 · 1 分 39 秒</span><a href="../media/agent-checkout.mp4" download>下载 MP4</a></figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <div class="content-layout">
+      <aside class="contents">
+        <nav aria-label="指南目录">
+          <p>目录</p>
+          <ul>
+            <li><a href="#quickstart">浏览器快速上手</a></li>
+            <li><a href="#agent-flow">用 Agent 下单</a></li>
+            <li><a href="#scenarios">按场景操作</a></li>
+            <li><a href="#integration">MCP、SDK 与 HTTP</a></li>
+            <li><a href="#orders">回执与订单跟踪</a></li>
+            <li><a href="#troubleshooting">状态与异常处理</a></li>
+            <li><a href="#live-payments">接入正式收款</a></li>
+          </ul>
+        </nav>
+      </aside>
+
+      <article aria-label="FluxA Checkout 操作教程">
+        <section id="quickstart" class="doc-section">
+          <h2>浏览器快速上手</h2>
+          <p>准备 FluxA 团队发给你的 QA 服务令牌。这条教程使用 AgentMarket 的 <strong>Lite – 20,000 credits</strong>，市场选择 <strong>SG</strong>，币种选择 <strong>SGD</strong>。测试结账会在 Shopify 创建测试订单。</p>
+          <div class="note">手上暂时没有 QA 令牌时，可以先播放录屏，或展开每个步骤里的界面截图。</div>
+          <ol class="steps">
+            <li>
+              <h3>连接 QA 服务</h3>
+              <p>打开 <a href="https://checkout.fluxapay-qa.xyz/shopping-demo/">购物演示</a>，点击右上角 <strong>Connect service</strong>。把 QA 令牌填到 <strong>Service token</strong>，点击 <strong>Connect</strong>。连接成功后即可搜索和查看配置好的测试商品。</p>
+              <details class="details-panel">
+                <summary>查看连接截图</summary>
+                <figure class="screenshot"><img src="../media/connect.png" loading="lazy" width="1440" height="950" alt="QA 演示的 Service token 输入框使用密码遮蔽"><figcaption>截图中的令牌为遮蔽的示例值。</figcaption></figure>
+              </details>
+            </li>
+            <li>
+              <h3>找到商品并选择规格</h3>
+              <p>在 <strong>Ship to</strong> 和 <strong>Currency</strong> 输入 <code>SG</code> 和 <code>SGD</code>。把下面的链接粘到商品框，点击 <strong>Search</strong>。在结果中选择 Lite，点击 <strong>Add to cart</strong>。</p>
+              <pre><code>https://r0rd1x-ks.myshopify.com/products/agentmarket-token-plan?variant=68039843381315</code></pre>
+              <p>也可以展开 <strong>Test products</strong>，从已配置的测试商品里选择 Lite。已知规格 ID 时，打开 <strong>Enter a variant ID</strong>，填写 <code>r0rd1x-ks.myshopify.com</code> 和 <code>68039843381315</code>，再点 <strong>Add variant</strong>。</p>
+            </li>
+            <li>
+              <h3>获取 Shopify 报价</h3>
+              <p>在 <strong>Cart</strong> 核对商品、规格和数量。点击 <strong>Get quote</strong>。实物订单如出现配送选项，逐组选择后重新获取报价。以 Shopify 返回的总价、币种、税费和运费为准。</p>
+              <details class="details-panel">
+                <summary>查看报价截图</summary>
+                <figure class="screenshot"><img src="../media/quote.png" loading="lazy" width="1440" height="950" alt="AgentMarket Lite 一份的 Shopify 结账报价为 23.19 新加坡元"><figcaption>此前报价为 S$23.19。每笔购买以当次报价为准。</figcaption></figure>
+              </details>
+            </li>
+            <li>
+              <h3>确认并提交测试订单</h3>
+              <p>点 <strong>Review test order</strong> 检查条款，再选 <strong>Approve &amp; place test order</strong>。服务会在 E2B 浏览器里填写配置好的测试资料，并按本次授权完成 Shopify 的常规订单复核。</p>
+            </li>
+            <li>
+              <h3>读取 Shopify 回执</h3>
+              <p>页面出现 <strong>Merchant order</strong> 后，查看订单号与金额。<strong>Purchase activity</strong> 提供购买 ID 和事件。页面仍在处理时，用 <strong>Refresh status</strong> 读取同一笔购买。</p>
+              <details class="details-panel">
+                <summary>查看回执截图</summary>
+                <figure class="screenshot"><img src="../media/receipt.png" loading="lazy" width="1440" height="950" alt="购物演示显示 Shopify 测试订单回执与金额"><figcaption>截图来自较早一次 QA 订单。页首视频展示另一次完整测试。</figcaption></figure>
+              </details>
+            </li>
+          </ol>
+        </section>
+
+        <section id="agent-flow" class="doc-section">
+          <h2>用 Agent 下单</h2>
+          <p>用自然语言提出购买需求。Agent 负责调用工具、读取实时结果，并把需要买家判断的条款带回对话。</p>
+          <ol class="flow"><li>找商品</li><li>拿报价</li><li>授权下单</li><li>读取回执</li></ol>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="录屏中的三轮对话">
+            <table>
+              <thead><tr><th scope="col">你对 Agent 说</th><th scope="col">Agent 的操作</th></tr></thead>
+              <tbody>
+                <tr><td>帮我找 AgentMarket 的 20,000 credits 套餐，用新加坡市场。</td><td>调用 Shopify 目录搜索。录屏中未命中可确认的同款，Agent 请求商品链接。</td></tr>
+                <tr><td>这是商品链接。选 Lite，一份，先报总价。</td><td>解析链接，创建购物车并获取 Shopify 最终报价。核对规格、数量、税费、运费和币种。</td></tr>
+                <tr><td>确认按 S$23.19 用测试卡下单。完成后给我订单号。</td><td>按同一份报价提交测试订单，读取真实 Shopify 回执，并把订单号带回对话。</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <dl class="receipt-card" aria-label="录屏对应的 Shopify 测试回执">
+            <div><dt>商品</dt><dd>AgentMarket Lite × 1</dd></div>
+            <div><dt>总额</dt><dd>S$23.19</dd></div>
+            <div><dt>测试订单号</dt><dd>19091056361539</dd></div>
+          </dl>
+          <p class="muted">已有购买授权时，Agent 应先核对最终商家、规格、数量、配送、币种和金额是否落在授权范围内。超出授权或报价过期时，使用新报价重新取得授权。</p>
+        </section>
+
+        <section id="scenarios" class="doc-section">
+          <h2>按场景操作</h2>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="结账场景与执行方式">
+            <table>
+              <thead><tr><th scope="col">你的情况</th><th scope="col">怎么操作</th><th scope="col">完成方式</th></tr></thead>
+              <tbody>
+                <tr><td>试用 FluxA 测试结账</td><td>选已配置的测试店和规格，走 <code>e2b_test</code>，按最终报价授权。</td><td>E2B 使用测试支付资料提交，返回 Shopify 测试订单号。</td></tr>
+                <tr><td>只有商品名称</td><td>用 <code>search_catalog</code>，带上市场国家和币种。对照商家、规格和库存选择结果。</td><td>用找到的准确规格建购物车。目录无法确认同款时，改用商品链接，或缩小搜索条件。</td></tr>
+                <tr><td>已有 Shopify 商品链接</td><td>已配置测试店用 <code>resolve</code>。目录商品用 <code>lookup_catalog</code>，保留返回的完整规格 ID 和卖家域名。</td><td>选择可售规格和数量，使用该商家支持的结账方式。</td></tr>
+                <tr><td>目录商品需要在商家页付款</td><td>使用 <code>shop_catalog</code>。当服务返回 <code>merchant_checkout</code>，把原始 <code>continue_url</code> 仅交给该买家。</td><td>买家在 Shopify 完成付款，Agent 继续读取原购买 ID 的订单回执。</td></tr>
+                <tr><td>已接入 Shop 登录和 Shop Pay</td><td>从创建结账开始绑定该买家的 Shop 会话。Shopify 返回可用支付方式时，让买家选定方式并授权当前报价。</td><td>使用同一购买 ID，提交 <code>quote_id</code> 和 Shopify 返回的 <code>payment_method_id</code>。身份验证按 Shopify 提示完成。</td></tr>
+                <tr><td>已接入 Card Vault，使用代填卡</td><td>从 <code>GET /purchase-merchants</code> 确认 <code>card_checkout: true</code>，再使用 <code>e2b_card</code>。</td><td>服务按授权获取卡资料，在 Shopify 浏览器结账。QA 当前提供测试结账入口。</td></tr>
+                <tr><td>订单涉及配送或不同账单地址</td><td>先指定收货市场，再按报价返回的配送组选配送方式。账单地址由测试资料或已接入的买家资料服务提供。</td><td>收货和账单地址可分别提供。商品可售范围、可配送国家及付款方式以该商家的结账结果为准。</td></tr>
+                <tr><td>同一需求涉及多家商店</td><td>按卖家分别建购物车。每家店用自己的购买 ID、报价和授权。</td><td>各店独立结账并出具回执。</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="integration" class="doc-section" aria-labelledby="integration-heading">
+          <h2 id="integration-heading">开发者接入</h2>
+          <p>智能体通过 MCP 的 <code>buy</code> 工具发起购物流程。Node.js 服务可使用 SDK，其他服务可直接调用 HTTP API。三种入口共享同一个购买 ID、报价和商家订单记录。</p>
+          <p>QA 服务地址为 <code>https://checkout.fluxapay-qa.xyz</code>。请向环境负责人获取 QA 服务令牌，通过本地 MCP 进程或应用后端的环境变量注入。首次创建前生成并保存一个购买 UUID。买家确认当前报价后，才调用确认接口。</p>
+
+          <h3 id="integration-mcp">MCP 接入</h3>
+          <p>准备 Node.js 18 或以上版本，在 FluxA 代码仓库根目录安装 MCP 服务依赖。<code>@fluxa-pay/shopify-checkout</code> 是仓库内的私有包。</p>
+          <pre><code>npm install --prefix packages/fluxa-shopify-checkout --no-package-lock</code></pre>
+          <p>在 Codex 的 <code>~/.codex/config.toml</code> 中添加以下配置，将脚本路径换成代码仓库中的绝对路径。先在启动 Codex 的环境中设置 <code>CHECKOUT_SERVICE_TOKEN</code>，再启动 Codex。使用 <code>codex mcp list</code> 查看配置，或在 Codex 终端界面输入 <code>/mcp</code> 查看服务。<a href="https://learn.chatgpt.com/docs/extend/mcp?surface=cli">Codex MCP 配置</a></p>
+          <pre><code>[mcp_servers.fluxa_checkout]
+command = "node"
+args = ["/absolute/path/FluxA-AI-Wallet-MCP/packages/fluxa-shopify-checkout/mcp-server.js"]
+env_vars = ["CHECKOUT_SERVICE_TOKEN"]
+tool_timeout_sec = 200
+
+[mcp_servers.fluxa_checkout.env]
+CHECKOUT_SERVICE_URL = "https://checkout.fluxapay-qa.xyz"</code></pre>
+          <p>调用 <code>buy</code> 时，把动作及参数放入 <code>request</code>。下面从商品链接查找新加坡市场的 AgentMarket Lite 测试规格。也可用 <code>search_catalog</code> 按关键词发现商品，并用 <code>list_merchants</code> 检查商家能力。</p>
+          <pre><code>{
+  "request": {
+    "action": "resolve",
+    "url": "https://r0rd1x-ks.myshopify.com/products/agentmarket-token-plan?variant=68039843381315",
+    "country": "SG"
+  }
+}</code></pre>
+          <ol>
+            <li>用 <code>create_purchase</code> 创建测试购物车。传入 <code>request_id</code>、<code>merchant</code>、<code>country</code> 和 <code>items</code>。例如规格数量映射为 <code>{"68039843381315": 1}</code>。测试购买省略 <code>channel</code>。</li>
+            <li>用 <code>quote_purchase</code> 获取报价，将创建结果的 <code>id</code> 作为 <code>purchase_id</code>。如需选择配送方式，使用该购买返回的组 ID 和选项 ID，再传入 <code>shipping_options</code>。购物车调整使用 <code>update_cart</code> 并传入完整商品数量映射。</li>
+            <li>展示商家、商品规格和数量、所选配送方式、币种及最终金额。买家明确认可这份报价后，用 <code>confirm_test_purchase</code>，传入同一个 <code>purchase_id</code>、当前 <code>quote_id</code> 及 <code>buyer_approved: true</code>。</li>
+            <li>用 <code>get_purchase</code> 读取订单。用 <code>list_events</code> 查看购买事件，首次传 <code>after: 0</code>，后续传上次收到的最后一个事件 ID。</li>
+          </ol>
+          <p>对 Shopify 商品目录，使用 <code>search_catalog</code> 或 <code>lookup_catalog</code>，沿用返回的 <code>seller.domain</code> 和完整规格 GID。选择 <code>shop_catalog</code> 时还需传入市场币种。买家在 Shopify 付款时，将返回的 <code>continue_url</code> 私下交给该买家，并用原购买 ID 查询订单。仅当已连接的 Shop 账户返回可选的付款方式时，才用 <code>confirm_purchase</code> 提交买家选定的 <code>payment_method_id</code>。当 <code>list_merchants</code> 返回 <code>card_checkout: true</code> 时，可用 <code>e2b_card</code> 创建浏览器卡片购买。此分支使用 <code>confirm_purchase</code>，卡片由服务提供，请省略付款方式 ID。两种确认调用均要求 <code>buyer_approved: true</code>。</p>
+
+          <h3 id="integration-sdk">Node.js SDK</h3>
+          <p>将示例保存为仓库根目录的 <code>checkout-quote.mjs</code>，设置 <code>CHECKOUT_SERVICE_URL</code> 和 <code>CHECKOUT_SERVICE_TOKEN</code> 后运行 <code>node checkout-quote.mjs</code>。可以用 <code>node -p 'require("node:crypto").randomUUID()'</code> 生成 UUID，将其保存为本次购买的 <code>CHECKOUT_REQUEST_ID</code>。遇到创建超时，使用相同 UUID 和相同参数重试。示例停在报价环节，供买家审批。</p>
+          <pre><code>import {
+  CheckoutApiError,
+  ShopifyCheckoutClient,
+} from "./packages/fluxa-shopify-checkout/index.js";
+
+const client = ShopifyCheckoutClient.fromEnv();
+const requestId = process.env.CHECKOUT_REQUEST_ID;
+const merchant = "r0rd1x-ks.myshopify.com";
+const variantId = "68039843381315";
+const country = "SG";
+
+if (!requestId) throw new Error("Set CHECKOUT_REQUEST_ID.");
+
+const { merchants } = await client.listPurchaseMerchants();
+if (!merchants.some((entry) =&gt;
+  entry.merchant === merchant &amp;&amp; entry.status === "test_checkout"
+)) {
+  throw new Error("The merchant is unavailable for test checkout.");
+}
+
+let purchase = await client.createPurchase({
+  requestId, merchant, country, items: { [variantId]: 1 },
+});
+if (["draft", "expired"].includes(purchase.status)) {
+  purchase = await client.quotePurchase(purchase.id);
+}
+
+console.log({
+  purchaseId: purchase.id,
+  status: purchase.status,
+  merchant: purchase.merchant,
+  items: purchase.items,
+  quote: purchase.quote,
+  result: purchase.result,
+});</code></pre>
+          <p>如果 <code>result.reason</code> 为 <code>shipping_option_required</code>，展示 <code>result.delivery_options</code>。买家选定后用 <code>client.quotePurchase(purchase.id, { shippingOptions: { [groupId]: { selected_option_id: optionId } } })</code> 重新报价。最终报价使用 <code>quote.minor_units</code> 和 <code>quote.currency</code>，到期时间 <code>quote.expires_at</code> 以 Unix 秒表示。</p>
+          <p>将下面的函数接入服务端审批回调。<code>approvedQuoteId</code> 应取自买家明确批准的那份报价，并与对应的购买 ID 一并保存。</p>
+          <pre><code>async function readPurchase(purchaseId, after = 0) {
+  const current = await client.getPurchase(purchaseId);
+  const { events } = await client.listPurchaseEvents(purchaseId, { after });
+  return {
+    purchase: current,
+    events,
+    nextCursor: events.at(-1)?.id ?? after,
+    orderId: current.status === "submitted"
+      ? current.result?.order_id
+      : undefined,
+  };
+}
+
+async function confirmApprovedTestOrder(purchaseId, approvedQuoteId) {
+  const current = await client.getPurchase(purchaseId);
+  if (
+    current.status !== "quoted" ||
+    !approvedQuoteId ||
+    current.quote?.id !== approvedQuoteId ||
+    current.quote.expires_at &lt;= Date.now() / 1000
+  ) {
+    return readPurchase(purchaseId);
+  }
+
+  try {
+    await client.confirmPurchase(purchaseId, { quoteId: approvedQuoteId });
+  } catch (error) {
+    if (
+      error instanceof CheckoutApiError &amp;&amp;
+      error.status &gt;= 400 &amp;&amp; error.status &lt; 500 &amp;&amp; error.status !== 409
+    ) {
+      throw error;
+    }
+  }
+  return readPurchase(purchaseId);
+}</code></pre>
+          <p>确认请求遇到超时或服务暂不可用时，继续读取这个购买 ID。若报价变更或到期，重新展示当前报价并取得批准。接入 Shopify 商品目录时，可调用 <code>searchCatalog</code> 或 <code>lookupCatalog</code> 获取规格，创建购买时传入 <code>channel: "shop_catalog"</code> 和 <code>currency</code>。已连接 Shop 账户且返回付款方式时，确认请求可使用 <code>{ quoteId, paymentMethodId }</code>。</p>
+
+          <h3 id="integration-terminal">终端试跑</h3>
+          <p>已经设置 QA 地址和服务令牌时，可从仓库根目录运行现成的交互示例。命令会显示当次报价，确认当前报价 ID 后才提交测试订单。遇到中断时，使用原来的 <code>CHECKOUT_REQUEST_ID</code> 读取进度。</p>
+          <pre><code>node packages/fluxa-shopify-checkout/examples/purchase-test.mjs \
+  --approved-test r0rd1x-ks.myshopify.com 68039843381315 SG 1</code></pre>
+
+          <h3 id="integration-http">HTTP API</h3>
+          <p>从应用后端调用。业务请求使用 <code>Authorization: Bearer &lt;QA_SERVICE_TOKEN&gt;</code>。带 JSON 正文的请求设置 <code>Content-Type: application/json</code>。下面使用服务根地址，请求路径中的 <code>{id}</code> 是创建时保存的购买 UUID。</p>
+          <div class="table-scroll" tabindex="0" aria-label="购买 HTTP 接口">
+            <table>
+              <thead>
+                <tr><th scope="col">操作</th><th scope="col">方法和路径</th><th scope="col">请求参数</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>关键词查找商品</td><td><code>POST /catalog/search</code></td><td><code>query</code>、<code>country</code>、<code>currency</code>，可选 <code>limit</code>、<code>cursor</code>。分页时原样传回游标。</td></tr>
+                <tr><td>从链接查找 Shopify 商品</td><td><code>POST /catalog/lookup</code></td><td><code>url</code>、<code>country</code>、<code>currency</code>。</td></tr>
+                <tr><td>解析测试门店商品链接</td><td><code>POST /purchase-products/resolve</code></td><td><code>url</code>、<code>country</code>。返回测试规格的数字 ID、可售状态及价格。</td></tr>
+                <tr><td>读取商家能力</td><td><code>GET /purchase-merchants</code></td><td>无。读取商家列表和 <code>card_checkout</code>。</td></tr>
+                <tr><td>创建购买</td><td><code>POST /purchases</code></td><td><code>request_id</code>、<code>merchant</code>、<code>items</code>、<code>country</code>。目录购买加 <code>channel: "shop_catalog"</code> 和 <code>currency</code>。启用浏览器卡片时，可选 <code>channel: "e2b_card"</code>，币种可选。</td></tr>
+                <tr><td>替换购物车</td><td><code>PUT /purchases/{id}/cart</code></td><td><code>items</code> 为更新后的完整规格数量映射。</td></tr>
+                <tr><td>申请报价</td><td><code>POST /purchases/{id}/quote</code></td><td>首先发送 <code>{}</code>。若浏览器结账要求配送选择，提交 <code>shipping_options</code>，以配送组 ID 映射到 <code>{"selected_option_id": "…"}</code>。目录购买在 Shopify 结账页选择配送方式。</td></tr>
+                <tr><td>提交已批准的报价</td><td><code>POST /purchases/{id}/confirm</code></td><td><code>quote_id</code>。若有买家选定的 Shop Pay 付款方式，再发送 <code>payment_method_id</code>。买家审批由调用应用记录。</td></tr>
+                <tr><td>读取购买或订单</td><td><code>GET /purchases/{id}</code></td><td>无。用原购买 ID 查询报价、结账链接或订单结果。</td></tr>
+                <tr><td>读取购买活动</td><td><code>GET /purchases/{id}/events</code></td><td>查询参数 <code>after</code>，首次用 <code>0</code>。继续读取时使用最后一个已处理事件 ID。</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>测试购物车的请求正文示例如下。替换 UUID 后保留该值供同一购买重试。报价经买家批准后，向确认接口发送 <code>{"quote_id": "&lt;approved-quote-uuid&gt;"}</code>，再读取购买结果。</p>
+          <pre><code>{
+  "request_id": "&lt;purchase-uuid&gt;",
+  "merchant": "r0rd1x-ks.myshopify.com",
+  "items": {"68039843381315": 1},
+  "country": "SG"
+}</code></pre>
+
+          <details class="integration-option">
+            <summary>其他服务端接口</summary>
+            <p>下列接口适用于单独集成匿名 Shopify 报价、预览或预授权测试流程的应用。这些接口供已开放相应路由的自部署服务使用。当前 QA 域名开放上表的购买接口。预览和预授权提交还依赖服务端配置。</p>
+            <div class="table-scroll" tabindex="0" aria-label="其他 HTTP 接口">
+              <table>
+                <thead>
+                  <tr><th scope="col">方法和路径</th><th scope="col">请求参数</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>POST /native/carts</code></td><td><code>merchant</code>、<code>country</code>、<code>currency</code>、<code>idempotency_key</code>、由 <code>{variant_id, quantity}</code> 组成的 <code>items</code> 数组。</td></tr>
+                  <tr><td><code>POST /native/checkout-quotes</code></td><td><code>merchant</code>、<code>cart_ref</code>、此创建操作的 <code>idempotency_key</code>。</td></tr>
+                  <tr><td><code>POST /native/checkout-quotes/read</code></td><td><code>merchant</code>、<code>checkout_ref</code>。</td></tr>
+                  <tr><td><code>POST /checkout-previews</code></td><td><code>merchant</code>、数字规格 ID <code>variant_id</code>，可选 <code>quantity</code>、<code>country</code>。</td></tr>
+                  <tr><td><code>POST /checkouts/{approval_id}</code></td><td>服务端预先配置的批准 UUID，正文留空。</td></tr>
+                  <tr><td><code>GET /checkouts/{approval_id}</code></td><td>原批准 UUID，读取该次测试提交的结果。</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+
+        <section id="orders" class="doc-section">
+          <h2>回执与订单跟踪</h2>
+          <p><strong>提交成功的凭据</strong>是购买状态 <code>submitted</code> 和 Shopify 订单号 <code>result.order_id</code> 同时存在。购买 ID 用于查询 FluxA 记录，Shopify 订单号用于识别商家的订单。</p>
+          <ul>
+            <li><strong>在演示页重开原订单</strong>　从 <strong>Purchase activity</strong> 找到购买 ID，打开 <code>/shopping-demo/?purchase=&lt;购买 UUID&gt;</code>，再连接服务。</li>
+            <li><strong>让 Agent 读取状态</strong>　调用 <code>get_purchase</code>，按情况展示商家订单号、实际金额及 <code>order_status</code>。付款和履约分别以 <code>paid</code>、<code>fulfilled</code> 等商家状态为准。</li>
+            <li><strong>增量读取事件</strong>　首次调用 <code>GET /purchases/{id}/events?after=0</code>，后续把最近一条事件 ID 作为 <code>after</code>。</li>
+            <li><strong>订阅付款或发货更新</strong>　商家配置 Shopify 签名事件后，服务可同步付款、履约及可用的物流信息。应用接收推送时按 <code>X-FluxA-Event-ID</code> 去重，并用原始请求体验证 <code>X-FluxA-Signature</code>。</li>
+          </ul>
+        </section>
+
+        <section id="troubleshooting" class="doc-section">
+          <h2>状态与异常处理</h2>
+          <p>每次建购物车后保留购买 ID。遇到超时，先用该 ID 查状态，再决定下一步。</p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="常见状态与处理步骤">
+            <table>
+              <thead><tr><th scope="col">看到的情况</th><th scope="col">下一步</th></tr></thead>
+              <tbody>
+                <tr><td><strong>Connect 失败</strong> / 401</td><td>确认使用当前 QA 环境的令牌。接入端检查 <code>Authorization: Bearer …</code>，浏览器演示重新连接。</td></tr>
+                <tr><td><strong>搜索不到、缺货，或无法配送</strong></td><td>核对市场、币种和规格，试用准确商品链接，或选择在目标市场可售的规格。正式渠道的支付能力需独立确认。</td></tr>
+                <tr><td><code>preparing</code></td><td>正在生成报价。刷新同一购买，等可确认的报价或明确的下一步。</td></tr>
+                <tr><td><code>requires_action</code></td><td>检查 <code>result.reason</code>。配送选项取自这笔购买的 <code>result.delivery_options</code>。商家结账或身份验证按返回的可用入口继续。</td></tr>
+                <tr><td><code>expired</code> 或报价变化 / 409</td><td>刷新原购买，获取有效报价，再按最新总价授权。商家结账已失效时，先检查原购买的订单状态。</td></tr>
+                <tr><td><code>submitting</code> / <code>reconciliation_required</code></td><td>服务可能已发送付款。继续查询同一个购买 ID，等待明确回执或失败结果。此时只查询状态。</td></tr>
+                <tr><td><code>failed</code> / <code>payment_failed</code></td><td>先读具体原因。资料不完整时修正资料，付款被拒时按商家提示处理。新一次付款需要当前有效报价及对应授权。</td></tr>
+                <tr><td>404 / 422</td><td>404 检查购买 ID 或商品是否仍有效。422 检查商家域、规格 ID 类型、币种、数量与渠道参数。</td></tr>
+                <tr><td>工具超时 / 502、503、504</td><td>搜索可重试。建车用相同请求 UUID 和参数恢复。确认请求若已发出，先查询同一购买，避免重复下单。</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="live-payments" class="doc-section">
+          <h2>接入正式收款</h2>
+          <p>在正式环境中，服务可按两种条件处理支付。商家提供 Shop Pay 时，买家需从结账开始登录 Shop。采用 E2B 代填卡时，由后端接入受信任的 Card Vault，并按授权动态领取浏览器可用的卡资料。</p>
+          <ol>
+            <li><strong>绑定买家与购买</strong>　应用将已登录买家与购买 UUID 绑定，并提供该买家适用的邮箱、收货和账单资料。</li>
+            <li><strong>选择可用方式</strong>　检查 Shopify 报价列出的支付方式，或检查 <code>card_checkout</code>。商家要求 3DS、登录或其他身份验证时，按验证流程处理。</li>
+            <li><strong>限制授权范围</strong>　把卡领取绑定到商家、结账域、买家、报价 ID、金额、币种、规格、数量、配送和有效期。</li>
+            <li><strong>接收正式回执</strong>　应用根据交易状态更新买家通知，持续读取同一购买 ID。需要付款和物流更新时，配置对应商家的 Shopify 事件。</li>
+          </ol>
+          <p class="note">QA 演示使用预配置的测试商家和测试支付资料。正式卡资料、Card Vault 凭证及订单链接均由受信任的后端按买家权限处理。</p>
+          <p><a href="https://github.com/FluxA-Agent-Payment/FluxA-AI-Wallet-MCP/blob/codex/shopify-e2b-checkout/skills/agentic-checkout/references/shopify-e2b-service.md#buyer-profile-and-card-vault-connection">查看 Card Vault 接口与部署说明</a></p>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="page-footer"><div class="shell"><span>FluxA Checkout</span><a href="#top">返回顶部 ↑</a></div></footer>
+</body>
+</html>

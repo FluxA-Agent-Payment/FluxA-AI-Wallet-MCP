@@ -2,6 +2,11 @@
   "ingress": [
     {
       "hostname": "checkout.fluxapay-qa.xyz",
+      "path": "^/v1/browser-proxy/payments$",
+      "service": "http://127.0.0.1:18083"
+    },
+    {
+      "hostname": "checkout.fluxapay-qa.xyz",
       "path": "^/webhooks/shopify/orders$",
       "service": "http://127.0.0.1:8080"
     },
@@ -22,7 +27,12 @@
     },
     {
       "hostname": "checkout.fluxapay-qa.xyz",
-      "path": "^/v1/browser-proxy/payments$",
+      "path": "^/(home\\.(css|js)|guide(/(guide\\.(css|js))?)?|media/(agent-checkout\\.mp4|connect\\.png|quote\\.png|receipt\\.png|recording-poster\\.png))?$",
+      "service": "http://127.0.0.1:18082"
+    },
+    {
+      "hostname": "checkout.fluxapay-qa.xyz",
+      "path": "^/offers/(search|quote)$",
       "service": "http://127.0.0.1:18081"
     },
     {
