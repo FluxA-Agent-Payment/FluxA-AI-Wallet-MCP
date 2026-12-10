@@ -7,6 +7,24 @@ const currency = z.string().regex(/^[A-Z]{3}$/).describe("Three-letter currency 
 const merchant = z.string().regex(/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/);
 const productUrl = z.string().url().max(2048).regex(/^https:\/\//);
 const quantity = z.number().int().min(1).max(100);
+const searchFields = {
+  query: z.string().max(256).regex(/\S/),
+  country,
+  currency,
+  limit: z.number().int().min(1).max(50).optional(),
+};
+const deliveryText = z.string().min(1).max(256).optional();
+const offerDelivery = z.object({
+  country,
+  postal_code: deliveryText,
+  region: deliveryText,
+  city: deliveryText,
+  address1: deliveryText,
+  address2: deliveryText,
+  first_name: deliveryText,
+  last_name: deliveryText,
+  phone: deliveryText,
+}).strict();
 const testItems = z.record(z.string().regex(/^[1-9][0-9]{0,19}$/), quantity)
   .describe("Map of numeric Shopify variant IDs to quantities.");
 const catalogItems = z.record(z.string().max(512)
@@ -33,11 +51,20 @@ const confirmFields = {
 
 const requestSchema = z.union([
   z.object({
+    action: z.literal("search_offers"),
+    ...searchFields,
+  }).strict().describe("Find merchant offers for a product and compare prices and availability."),
+  z.object({
+    action: z.literal("quote_offer"),
+    offer_id: z.string().uuid().describe("Offer ID returned by search_offers."),
+    quantity,
+    request_id: z.string().uuid().describe("Reuse this ID for identical retries. Generate a new ID to update the quote."),
+    checkout_id: z.string().uuid().optional().describe("Checkout ID returned by quote_offer. Include it to update that checkout."),
+    delivery: offerDelivery.optional().describe("Delivery details provided by the buyer."),
+  }).strict().describe("Prepare or update a checkout quote for a selected offer."),
+  z.object({
     action: z.literal("search_catalog"),
-    query: z.string().max(256).regex(/\S/),
-    country,
-    currency,
-    limit: z.number().int().min(1).max(50).optional(),
+    ...searchFields,
     cursor: z.string().min(1).max(2048).optional(),
   }).strict().describe("Search products and variants."),
   z.object({
@@ -102,6 +129,13 @@ const requestSchema = z.union([
 
 function execute(client, request) {
   switch (request.action) {
+    case "search_offers":
+      return client.searchOffers(request);
+    case "quote_offer":
+      return client.quoteOffer({
+        offerId: request.offer_id, quantity: request.quantity, requestId: request.request_id,
+        checkoutId: request.checkout_id, delivery: request.delivery,
+      });
     case "search_catalog":
       return client.searchCatalog(request);
     case "lookup_catalog":
@@ -131,7 +165,9 @@ function execute(client, request) {
 export function registerBuyTool(server, client) {
   server.registerTool("buy", {
     title: "Shopify purchase",
-    description: "Find Shopify products by search or URL and manage purchases. For a catalog purchase, use "
+    description: "Use search_offers to compare merchant offers, then quote_offer with the selected offer ID. "
+      + "Show the quote to the buyer and share its checkout_url when available. "
+      + "Find Shopify products by search or URL and manage purchases. For a catalog purchase, use "
       + "the exact variant IDs and seller.domain from the catalog. Use list_merchants to check card checkout "
       + "availability and find configured test stores. Select e2b_card when card_checkout is true, or shop_catalog "
       + "for hosted checkout. "

@@ -74,6 +74,38 @@ export type NativeCheckoutQuote = NativeCartSummary & {
   continue_url?: string;
 };
 
+export type Offer = {
+  offer_id: string;
+  merchant: string;
+  merchant_name: string;
+  title: string;
+  options: Array<{ name: string; label: string }>;
+  /** Amount in the currency's minor units. */
+  price: { amount: number; currency: string };
+  available: boolean;
+};
+
+export type OfferSearchResult = { offers: Offer[]; partial: boolean };
+
+export type OfferDelivery = {
+  country: string;
+  postal_code?: string;
+  region?: string;
+  city?: string;
+  address1?: string;
+  address2?: string;
+  first_name?: string;
+  last_name?: string;
+  phone?: string;
+};
+
+export type OfferQuote = Pick<NativeCartSummary, "merchant" | "currency" | "totals" | "messages" | "expires_at"> & {
+  checkout_id: string;
+  amount_provisional: boolean;
+  status: "quoted" | "requires_action" | "needs_information" | "expired";
+  checkout_url?: string;
+};
+
 /** Map of Shopify variant IDs to quantities. Catalog purchases use full variant GIDs. */
 export type PurchaseItems = Record<string, number>;
 
@@ -152,6 +184,11 @@ export type PurchaseProduct = {
 export class ShopifyCheckoutClient {
   static fromEnv(options?: { timeoutMs?: number }): ShopifyCheckoutClient;
   constructor(options: { baseUrl: string; token: string; timeoutMs?: number });
+  searchOffers(input: { query: string; country: string; currency: string; limit?: number }): Promise<OfferSearchResult>;
+  /** Reuse requestId for an identical retry. Supply checkoutId and a new requestId to update an existing checkout. */
+  quoteOffer(input: {
+    offerId: string; quantity: number; requestId: string; checkoutId?: string; delivery?: OfferDelivery;
+  }): Promise<OfferQuote>;
   searchCatalog(input: { query: string; country: string; currency: string; limit?: number; cursor?: string }): Promise<CatalogSearchResult>;
   lookupCatalog(input: { url: string; country: string; currency: string }): Promise<CatalogSearchResult>;
   resolvePurchaseProduct(input: { url: string; country: string }): Promise<PurchaseProduct>;

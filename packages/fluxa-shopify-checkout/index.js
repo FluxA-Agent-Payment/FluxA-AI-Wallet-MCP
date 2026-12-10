@@ -8,6 +8,7 @@ export class CheckoutApiError extends Error {
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const UUID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+const OFFER_QUOTE_STATUSES = new Set(["quoted", "requires_action", "needs_information", "expired"]);
 const PURCHASE_STATUSES = new Set([
   "draft", "preparing", "quoted", "submitting", "submitted", "failed",
   "requires_action", "reconciliation_required", "expired",
@@ -34,6 +35,43 @@ function isRecord(value) {
 
 function isCatalogResult(result, status) {
   return status === 200 && Array.isArray(result?.products);
+}
+
+function isOfferSearchResult(result, status) {
+  return status === 200 && typeof result?.partial === "boolean" && Array.isArray(result.offers)
+    && result.offers.every(offer => isUuid(offer?.offer_id) && typeof offer.merchant === "string"
+      && typeof offer.merchant_name === "string" && typeof offer.title === "string"
+      && Array.isArray(offer.options) && offer.options.every(option =>
+        typeof option?.name === "string" && typeof option.label === "string")
+      && Number.isSafeInteger(offer.price?.amount) && offer.price.amount >= 0
+      && isCurrency(offer.price.currency) && typeof offer.available === "boolean");
+}
+
+function isOptionalString(value) {
+  return value === undefined || typeof value === "string";
+}
+
+function isHttpsUrl(value) {
+  if (typeof value !== "string" || !/^https:\/\//i.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function isOfferQuote(result, status, checkoutId) {
+  return status === 200 && isUuid(result?.checkout_id)
+    && (checkoutId === undefined || (isUuid(checkoutId) && result.checkout_id.toLowerCase() === checkoutId.toLowerCase()))
+    && typeof result.merchant === "string" && isCurrency(result.currency)
+    && OFFER_QUOTE_STATUSES.has(result.status) && typeof result.amount_provisional === "boolean"
+    && Array.isArray(result.totals) && result.totals.every(total => typeof total?.type === "string"
+      && Number.isSafeInteger(total.amount) && isOptionalString(total.display_text))
+    && Array.isArray(result.messages) && result.messages.every(message => typeof message?.type === "string"
+      && typeof message.content === "string" && isOptionalString(message.code)
+      && isOptionalString(message.severity) && isOptionalString(message.path))
+    && (result.checkout_url === undefined || isHttpsUrl(result.checkout_url)) && isOptionalString(result.expires_at);
 }
 
 function isPurchaseQuote(quote) {
@@ -151,6 +189,16 @@ export class ShopifyCheckoutClient {
     const payload = { merchant, variant_id: variantId, quantity, country };
     return this.#request("checkout-previews", "POST", payload,
       (result, status) => status === 200 && isPreviewResult(result, payload));
+  }
+
+  async searchOffers({ query, country, currency, limit }) {
+    return this.#request("offers/search", "POST", { query, country, currency, limit }, isOfferSearchResult);
+  }
+
+  async quoteOffer({ offerId, quantity, requestId, checkoutId, delivery }) {
+    return this.#request("offers/quote", "POST", {
+      offer_id: offerId, quantity, request_id: requestId, checkout_id: checkoutId, delivery,
+    }, (result, status) => isOfferQuote(result, status, checkoutId));
   }
 
   async searchCatalog({ query, country, currency, limit, cursor }) {
