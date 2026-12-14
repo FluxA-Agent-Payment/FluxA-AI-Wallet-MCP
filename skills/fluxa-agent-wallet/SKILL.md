@@ -6,7 +6,7 @@ description: >-
 
 # FluxA Agent Wallet
 
-**Skill version: 0.6.7** | **CLI version: @fluxa-pay/fluxa-wallet@0.6.3 or newer**
+**Skill version: 0.6.7** | **CLI version: @fluxa-pay/fluxa-wallet@0.6.7 or newer**
 
 FluxA Agent Wallet is a co-wallet that allows AI agents to securely use a user’s wallet, enabling them to perform payment-related actions within the user’s approved scope. Capabilities include x402 payments, USDC transfers, agent-to-agent transfers, payment links for receiving payments, prepaid virtual cards, discovering and calling x402 resources (one-shot APIs), and using payment-related skills (one-shot skills). Use this tool when the user the user asks to perform any of these payment-related actions.
 
@@ -30,7 +30,7 @@ Reuse the installed CLI if it meets the version requirement above. If the CLI
 is missing or below that version, run these commands.
 
 ```bash
-npm install -g @fluxa-pay/fluxa-wallet@0.6.3
+npm install -g @fluxa-pay/fluxa-wallet@0.6.7
 fluxa-wallet --version
 ```
 
