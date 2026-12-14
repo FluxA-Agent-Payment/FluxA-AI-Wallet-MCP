@@ -73,6 +73,42 @@ Run `fluxa-wallet <command> --help` for the full option list of any command.
 | `agent-vc` | Issue a short-lived agent VC for a third party (`--audience`, `--challenge`) |
 | `help` | Show usage information |
 
+## Checkout shipping address
+
+```bash
+fluxa-wallet shipping-address get
+fluxa-wallet shipping-address set --file shipping.json
+# Or read the same JSON from standard input
+fluxa-wallet shipping-address set --file - < shipping.json
+```
+
+The linked wallet must have checkout access. `get` returns the effective
+`profile` and its `source` (`agent` or `account_default`). Both are null
+when no shipping address has been saved. Treat this output as private.
+
+Use `set` with the full contact email and delivery address confirmed by the user.
+It replaces only this agent's override. Other agents and the account default
+stay unchanged. The result is `{"saved":true,"source":"agent"}`.
+To restore inheritance, the wallet owner can select **Reset to account default**
+in **AI Agents → Shipping Address**.
+
+Example input for `shipping.json` (optional delivery fields are `address2`, `province` and `phone`).
+
+```json
+{
+  "email": "alex@example.com",
+  "delivery": {
+    "first_name": "Alex",
+    "last_name": "Tan",
+    "address1": "123 Market St",
+    "city": "San Francisco",
+    "province": "CA",
+    "postal_code": "94105",
+    "country_code": "US"
+  }
+}
+```
+
 ## Query transaction history
 
 ```bash

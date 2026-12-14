@@ -6,7 +6,7 @@ description: >-
 
 # FluxA Agent Wallet
 
-**Skill version: 0.6.6** | **CLI version: @fluxa-pay/fluxa-wallet@0.6.2 or newer**
+**Skill version: 0.6.7** | **CLI version: @fluxa-pay/fluxa-wallet@0.6.3 or newer**
 
 FluxA Agent Wallet is a co-wallet that allows AI agents to securely use a user’s wallet, enabling them to perform payment-related actions within the user’s approved scope. Capabilities include x402 payments, USDC transfers, agent-to-agent transfers, payment links for receiving payments, prepaid virtual cards, discovering and calling x402 resources (one-shot APIs), and using payment-related skills (one-shot skills). Use this tool when the user the user asks to perform any of these payment-related actions.
 
@@ -30,7 +30,7 @@ Reuse the installed CLI if it meets the version requirement above. If the CLI
 is missing or below that version, run these commands.
 
 ```bash
-npm install -g @fluxa-pay/fluxa-wallet@0.6.2
+npm install -g @fluxa-pay/fluxa-wallet@0.6.3
 fluxa-wallet --version
 ```
 
@@ -311,6 +311,8 @@ For CARD_USD, amounts are in cents ($1 = 100). Payments support only **Card** an
 | `init` | `--name`, `--client` | Explicitly register a new identity (legacy) |
 | `mandate-create` | `--desc`, `--amount` | Create an intent mandate; `--wait <seconds>` prints the link as a JSON line, then blocks until signed (`--currency CARD_USD` + merchant flags for a linked-card mandate, see LINKED-CARD.md) |
 | `mandate-status` | `--id` | Query mandate status (NOT `--mandate`); `--wait <seconds>` blocks until signed / rejected / expired |
+| `shipping-address get` | (none) | Read the effective checkout profile and source for this agent |
+| `shipping-address set` | `--file <path>` | Save the user's confirmed email and delivery address for this agent only. Use `--file -` for stdin. |
 | `linked-card list` | (none) | List the linked (source) cards in the user's wallet |
 | `linked-card mandates` | (none) | List `CARD_USD` mandates; `--card <id>` per card, `--host <host> --amount <cents>` for eligibility |
 | `linked-card single-use-card create` | `--mandate`, `--amount` | Issue a single-use card under a signed VIC mandate. Prefer `--output-file` to keep credentials out of stdout. Use `--transaction-ref` to retry. |
@@ -365,6 +367,12 @@ For CARD_USD, amounts are in cents ($1 = 100). Payments support only **Card** an
 | `market keys update` | (id arg) | Update a key (`--name`, `--limit <Balance>`; `--limit 0` clears the limit) |
 | `market keys revoke` | (id arg) | Revoke a key |
 | `market info` | (topic optional) | List all marketplace commands or explain a topic: overview, balance, auth, pay, keys, models, tokenplan, skills |
+
+For checkout, use `fluxa-wallet shipping-address get` when the user needs their
+saved shipping details. The source is `agent`, `account_default`, or null. Keep
+personal details out of logs. Only save an override at the user's request.
+Use `fluxa-wallet shipping-address set --help` for the complete JSON input.
+Saving an address does not authorize a purchase.
 
 For transaction history, start with `fluxa-wallet transactions`. Use
 `linked-card transactions` for Visa attempts, `prepaid-card transactions` for

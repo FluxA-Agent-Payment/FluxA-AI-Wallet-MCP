@@ -9,6 +9,7 @@ const WALLET_APP = process.env.WALLET_APP || 'https://wallet.fluxapay.xyz';
 const CARD_SERVICE_API = process.env.CARD_SERVICE_API || 'https://agentcard.fluxapay.xyz';
 const CARD_API_PREFIX = '/api/v2';
 const AGENT_WALLET_APP = process.env.AGENT_WALLET_APP || 'https://agentwallet.fluxapay.xyz';
+import { shippingResponse, type ShippingProfile } from './shippingAddress.js';
 import { CredentialError } from '../agent/credentialError.js';
 
 // JWT expiry buffer: refresh if expiring within 5 minutes
@@ -1742,6 +1743,20 @@ async function walletJsonRequest<T>(
     throw new WalletApiError(message, response.status, { ...rest, code, message });
   }
   return { status: response.status, body: body as T };
+}
+
+export async function getAgentShippingAddress(jwt: string) {
+  const { body } = await walletJsonRequest<unknown>('/api/vic/agent/buyer-profile', jwt);
+  return shippingResponse.parse(body).data;
+}
+
+export async function setAgentShippingAddress(jwt: string, profile: ShippingProfile) {
+  const { body } = await walletJsonRequest<unknown>('/api/vic/agent/buyer-profile', jwt, {
+    method: 'PUT', body: profile,
+  });
+  const { data } = shippingResponse.parse(body);
+  if (data.source !== 'agent') throw new Error('Wallet did not confirm the shipping override');
+  return { saved: true, source: data.source };
 }
 
 export type TransactionScope = 'all' | 'visa' | 'prepaid' | { mandateId: string };

@@ -55,6 +55,8 @@ import {
   getAgentSelfStatus,
   listWalletTransactions,
   type TransactionScope,
+  getAgentShippingAddress,
+  setAgentShippingAddress,
   listLinkedCards,
   listLinkedCardMandates,
   getEligibleMandates,
@@ -63,6 +65,7 @@ import {
 } from './wallet/client.js';
 import { getUsdcMandate, isUsdcPayment, requestCliX402V2Payment as requestX402V2Payment } from './wallet/cliPayment.js';
 import { runCardFlow, type PrepaidCardCommandGroup } from './wallet/cardFlow.js';
+import { shippingProfile, type ShippingProfile } from './wallet/shippingAddress.js';
 import { cardAmount, cardSelector, cardProfile } from './wallet/cardOptions.js';
 import { createSingleUseCard, SingleUseCardError } from './wallet/singleUseCard.js';
 import type { CardChargeInitiateResponse } from './wallet/client.js';
@@ -161,6 +164,8 @@ COMMANDS:
   x402                      Generate x402 payment (delegates to x402-v3)
   mandate-create            Create an intent mandate (USDC / CARD_USD linked card)
   mandate-status            Query mandate status
+  shipping-address get      Read this agent's effective checkout email and shipping address
+  shipping-address set      Save this agent's shipping override from --file <path|->
   linked-card list          List the linked (source) cards in the user's wallet
   linked-card mandates      List CARD_USD mandates (all, per card, or eligible for an amount)
   linked-card single-use-card create   Issue a single-use card under a CARD_USD mandate
@@ -522,7 +527,7 @@ function parseArgs(args: string[]): { command: string; options: Record<string, s
         optionStartIndex = 2;
       }
     }
-  } else if (command === 'mandate' || command === 'linked-card') {
+  } else if (command === 'mandate' || command === 'linked-card' || command === 'shipping-address') {
     const subcommand = args[1];
     if (subcommand && !subcommand.startsWith('-')) {
       command = `${command} ${subcommand}`;
@@ -568,7 +573,7 @@ function parseArgs(args: string[]): { command: string; options: Record<string, s
         options[key] = value;
         i++;
       } else {
-        const requiresValue = command === 'linked-card single-use-card create' || command === 'transactions' || command.endsWith(' transactions');
+        const requiresValue = command === 'shipping-address set' || command === 'linked-card single-use-card create' || command === 'transactions' || command.endsWith(' transactions');
         options[key] = requiresValue ? '' : 'true';
       }
     } else {
@@ -1014,6 +1019,24 @@ Examples:
   fluxa-wallet mandate-create --currency CARD_USD --desc "Buy a USB-C cable on Amazon, up to $30" --amount 3000 \\\\
     --merchant-name Amazon --merchant-url https://www.amazon.com --merchant-country US
   fluxa-wallet mandate-create --currency CARD_USD --desc "..." --amount 3000 --ext @ext.json`,
+
+  'shipping-address': `Usage: fluxa-wallet shipping-address <get | set --file <path|->>
+Run "fluxa-wallet shipping-address set --help" for the JSON format.`,
+
+  'shipping-address get': `Usage: fluxa-wallet shipping-address get
+
+Read this agent's checkout email and shipping address. The source is agent,
+account_default, or null if no profile exists. Output contains personal data.`,
+
+  'shipping-address set': `Usage: fluxa-wallet shipping-address set --file <path|->
+
+Replace this agent's checkout email and shipping address. Other agents and the
+account default are unchanged. Use --file - to read JSON from standard input.
+Optional delivery fields: address2, province, phone.
+
+Example file:
+  {"email":"alex@example.com","delivery":{"first_name":"Alex","last_name":"Tan",
+   "address1":"123 Market St","city":"San Francisco","postal_code":"94105","country_code":"US"}}`,
 
   'linked-card list': `Usage: fluxa-wallet linked-card list [--limit <n>] [--cursor <cursor>]
 
@@ -2505,6 +2528,55 @@ function linkedCardError(err: any, fallback: string): CommandResult {
   };
 }
 
+async function cmdShippingAddress(
+  command: 'shipping-address get' | 'shipping-address set',
+  options: Record<string, string>,
+  positionals: string[],
+): Promise<CommandResult> {
+  const write = command === 'shipping-address set';
+  if (positionals.length || Object.keys(options).some(key => !write || key !== 'file') || (write && !options.file)) {
+    return { success: false, error: COMMAND_USAGE[command] };
+  }
+
+  let profile: ShippingProfile | undefined;
+  if (write) {
+    if (options.file === '-' && process.stdin.isTTY) {
+      return { success: false, error: 'Pipe a shipping profile to stdin or supply --file <path>.' };
+    }
+    let input: unknown;
+    try {
+      input = JSON.parse(fs.readFileSync(options.file === '-' ? 0 : options.file, 'utf8'));
+    } catch {
+      return { success: false, error: 'Could not read shipping JSON. Check --file and the JSON syntax.' };
+    }
+    const parsed = shippingProfile.safeParse(input);
+    if (!parsed.success) {
+      const field = parsed.error.issues[0].path.join('.') || 'profile';
+      return { success: false, code: 'invalid_buyer_profile', error: `Invalid ${field}. See "shipping-address set --help".` };
+    }
+    profile = parsed.data;
+  }
+  const auth = await ensureValidJWT();
+  if (!auth) return { success: false, error: 'Wallet is not connected. Run "connect" first.' };
+
+  try {
+    const data = profile
+      ? await setAgentShippingAddress(auth.jwt, profile)
+      : await getAgentShippingAddress(auth.jwt);
+    await recordAudit({ event: write ? 'shipping_address_set' : 'shipping_address_get' });
+    return rawJson(data);
+  } catch (err) {
+    // Upstream messages can echo personal details. Only surface the error code.
+    const code = apiErrorCode(err);
+    const error = code === 'NOT_FOUND' || code === 'not_found'
+      ? 'Checkout shipping addresses are unavailable for this wallet.'
+      : code === 'agent_not_authorized'
+        ? 'Check wallet authorization with "fluxa-wallet status".'
+        : 'Shipping address request failed. Check wallet access and the address format.';
+    return { success: false, code, error };
+  }
+}
+
 async function cmdLinkedCardList(options: Record<string, string>): Promise<CommandResult> {
   const auth = await ensureValidJWT();
   if (!auth) return { success: false, error: 'Wallet is not connected. Run "connect" first.' };
@@ -3773,6 +3845,13 @@ async function main() {
       break;
     case 'mandate-status':
       result = await cmdMandateStatus(options);
+      break;
+    case 'shipping-address':
+      result = { success: false, error: COMMAND_USAGE[command] };
+      break;
+    case 'shipping-address get':
+    case 'shipping-address set':
+      result = await cmdShippingAddress(command, options, positionals);
       break;
     case 'linked-card list':
       result = await cmdLinkedCardList(options);

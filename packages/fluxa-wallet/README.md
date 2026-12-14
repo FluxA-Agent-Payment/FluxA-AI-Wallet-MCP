@@ -243,6 +243,42 @@ fluxa-wallet payout --to 0x... --amount 1000000 --id payout_001
 fluxa-wallet paymentlink-create --amount 5000000 --desc "AI Report"
 ```
 
+## Checkout shipping address
+
+```bash
+fluxa-wallet shipping-address get
+fluxa-wallet shipping-address set --file shipping.json
+# Or read the same JSON from standard input
+fluxa-wallet shipping-address set --file - < shipping.json
+```
+
+The linked wallet must have checkout access. `get` returns the effective
+`profile` and its `source` (`agent` or `account_default`). Both are null
+when no shipping address has been saved. Treat this output as private.
+
+Use `set` with the full contact email and delivery address confirmed by the user.
+It replaces only this agent's override. Other agents and the account default
+stay unchanged. The result is `{"saved":true,"source":"agent"}`.
+To restore inheritance, the wallet owner can select **Reset to account default**
+in **AI Agents → Shipping Address**.
+
+Example input for `shipping.json` (optional delivery fields are `address2`, `province` and `phone`).
+
+```json
+{
+  "email": "alex@example.com",
+  "delivery": {
+    "first_name": "Alex",
+    "last_name": "Tan",
+    "address1": "123 Market St",
+    "city": "San Francisco",
+    "province": "CA",
+    "postal_code": "94105",
+    "country_code": "US"
+  }
+}
+```
+
 ## Query transaction history
 
 ```bash
@@ -324,8 +360,8 @@ npm whoami --registry https://registry.npmjs.org
 # If not logged in:
 npm login --registry https://registry.npmjs.org
 npm publish --access public --registry https://registry.npmjs.org
-npm view @fluxa-pay/fluxa-wallet@0.6.2 version --registry https://registry.npmjs.org
-npm install -g @fluxa-pay/fluxa-wallet@0.6.2 --registry https://registry.npmjs.org
+npm view @fluxa-pay/fluxa-wallet@0.6.3 version --registry https://registry.npmjs.org
+npm install -g @fluxa-pay/fluxa-wallet@0.6.3 --registry https://registry.npmjs.org
 fluxa-wallet --version
 fluxa-wallet prepaid-card create --help
 ```
