@@ -33,7 +33,17 @@
     {
       "hostname": "checkout.fluxapay-qa.xyz",
       "path": "^/offers/(search|quote)$",
-      "service": "http://127.0.0.1:18081"
+      "service": "http://127.0.0.1:18083"
+    },
+    {
+      "hostname": "checkout.fluxapay-qa.xyz",
+      "path": "^/v1/admin/merchants$",
+      "service": "http://127.0.0.1:18083"
+    },
+    {
+      "hostname": "checkout.fluxapay-qa.xyz",
+      "path": "^/v1/checkout-payments$",
+      "service": "http://127.0.0.1:18083"
     },
     {
       "service": "http_status:404"

@@ -10,6 +10,6 @@ try {
   registerBuyTool(server, client);
   await server.connect(new StdioServerTransport());
 } catch {
-  console.error("Could not start Shopify checkout MCP. Check CHECKOUT_SERVICE_URL and CHECKOUT_SERVICE_TOKEN.");
+  console.error("Check CHECKOUT_SERVICE_URL and use either an App Base URL or a separate bearer token.");
   process.exitCode = 1;
 }

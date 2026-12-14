@@ -1,22 +1,28 @@
 ---
 name: fluxa agentic checkout
-description: FluxA Agentic Checkout supports a hosted Shopify test purchase from discovery to receipt and a local checkout automation and human handoff workflow. Use it when an AI agent needs to open a product or checkout link, attempt deterministic Playwright checkout on currently supported surfaces, autofill contact, delivery, card, and billing fields, and stop in a clean handoff state when CAPTCHA, Cloudflare, OTP, 3DS, unsupported merchants, or store-specific flows require a human operator to finish the purchase.
+description: Use FluxA AgenticCommerce to search Shopify products, compare quotes and check buyer-authorized Wallet orders. Also supports isolated test purchases and local checkout automation. Use it when an AI agent needs to open a product or checkout link, attempt deterministic Playwright checkout on currently supported surfaces, autofill contact, delivery, card, and billing fields, and stop in a clean handoff state when CAPTCHA, Cloudflare, OTP, 3DS, unsupported merchants, or store-specific flows require a human operator to finish the purchase.
 ---
 
 # FluxA Agentic Checkout
 
 
-**Skill version: 0.5.0** | **Hosted Shopify test purchases and local checkout automation**
+**Skill version: 0.5.0** | **FluxA AgenticCommerce, Shopify test purchases and local checkout automation**
 
 ## Overview
 
 Use this skill as the release-grade operator runbook for checkout automation. It accepts arbitrary entry links, attempts the currently implemented automation routes, and produces structured results that tell the next agent or human whether the checkout is ready, partially filled, blocked by verification, or requires manual takeover.
 
-## Hosted Shopify purchases
+## FluxA AgenticCommerce
+
+For production shopping read the [agent guide](https://commerce.fluxapay.xyz/agent.md). Use `https://commerce.fluxapay.xyz/v1` with the application's Bearer AppToken or the complete `https://commerce.fluxapay.xyz/v1/{app_token}` without a separate bearer. The AppToken and its complete base URL may be shared publicly. Keep service credentials, merchant keys, buyer links and payment files private.
 
 To search across the Shop catalog and registered UCP merchants, call the `buy` MCP tool with `search_offers`. Select a returned `offer_id` and call `quote_offer` with the desired quantity. Present the merchant's quote and use its `checkout_url` to continue. See [Offer search and checkout quotes](references/shopify-e2b-service.md#offer-search-and-checkout-quotes).
 
-Use the private checkout service to discover Shopify products. For Wallet-authorized browser payments, submit the merchant's Shopify checkout URL and the final amount to Wallet using the approved mandate. Wallet dispatches the payment to E2B and exposes the merchant receipt through its payment status endpoint. See [Wallet Browser Proxy](references/wallet-browser-handoff.md).
+Stop at the requested step. Before payment confirm the seller, item, quantity, delivery, currency and maximum charge. The trusted backend uses FluxA Wallet CLI 0.6.7+ to run `agentic-payment-token create`, saves the payment ID and submits the private file unchanged to Commerce. Keep Wallet credentials and payment tokens out of AI inputs and logs. HTTP 202 acknowledges submission. Use `agentic-payment-token status` with the original ID and verify the order ID, currency and amount before reporting success. [Wallet Browser Proxy](references/wallet-browser-handoff.md)
+
+## Hosted Shopify purchases
+
+Use the following catalog and test workflows on a separately configured Checkout instance. Both public shopping domains route payments to production.
 
 In the Shop catalog channel, start a native Shopify checkout. The buyer can pay at the merchant's checkout. When a connected Shop account has a ready checkout and offers a payment method, the agent can confirm the buyer's chosen method against the current quote. Read the same purchase for the Shopify receipt. See [Shopify checkout service](references/shopify-e2b-service.md#purchase-from-the-shop-catalog). The `buy` MCP tool, the Node SDK, and the demo page use the same workflow.
 

@@ -49,7 +49,7 @@ const confirmFields = {
   buyer_approved: z.literal(true).describe("The buyer explicitly approved the exact quote shown."),
 };
 
-const requestSchema = z.union([
+const shoppingRequests = [
   z.object({
     action: z.literal("search_offers"),
     ...searchFields,
@@ -62,6 +62,10 @@ const requestSchema = z.union([
     checkout_id: z.string().uuid().optional().describe("Checkout ID returned by quote_offer. Include it to update that checkout."),
     delivery: offerDelivery.optional().describe("Delivery details provided by the buyer."),
   }).strict().describe("Prepare or update a checkout quote for a selected offer."),
+];
+
+const requestSchema = z.union([
+  ...shoppingRequests,
   z.object({
     action: z.literal("search_catalog"),
     ...searchFields,
@@ -163,19 +167,19 @@ function execute(client, request) {
 }
 
 export function registerBuyTool(server, client) {
+  const commerce = client.commerceOnly;
   server.registerTool("buy", {
-    title: "Shopify purchase",
+    title: commerce ? "FluxA AgenticCommerce" : "Shopify purchase",
     description: "Use search_offers to compare merchant offers, then quote_offer with the selected offer ID. "
-      + "Show the quote to the buyer and share its checkout_url when available. "
-      + "Find Shopify products by search or URL and manage purchases. For a catalog purchase, use "
-      + "the exact variant IDs and seller.domain from the catalog. Use list_merchants to check card checkout "
-      + "availability and find configured test stores. Select e2b_card when card_checkout is true, or shop_catalog "
-      + "for hosted checkout. "
-      + "If required, share the merchant checkout link with the buyer and use get_purchase to check for the receipt. "
-      + "Before confirming, show the exact final quote, including merchant, items, delivery, total, currency, and "
-      + "any selected payment method. Confirm only after the buyer explicitly approves that quote. Use get_purchase "
-      + "with the same purchase ID after an interrupted confirmation.",
-    inputSchema: { request: requestSchema },
+      + "Confirm the seller, variant, quantity, delivery, currency and maximum charge with the buyer. "
+      + (commerce
+        ? "A trusted backend uses FluxA Wallet CLI 0.6.7+ and submits the private payment file. "
+          + "Keep credentials and payment tokens out of chat and tools. Verify the original payment ID with "
+          + "agentic-payment-token status before reporting an order. See https://commerce.fluxapay.xyz/agent.md."
+        : "Use list_merchants for test stores, or shop_catalog with exact variant IDs and seller.domain. "
+          + "Share checkout links only with the buyer. Confirm only an approved quote. "
+          + "Use get_purchase with the same purchase ID after an interrupted confirmation."),
+    inputSchema: { request: commerce ? z.union(shoppingRequests) : requestSchema },
   }, async ({ request }) => {
     try {
       const result = await execute(client, request);

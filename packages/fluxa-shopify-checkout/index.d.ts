@@ -184,12 +184,17 @@ export type PurchaseProduct = {
 
 export class ShopifyCheckoutClient {
   static fromEnv(options?: { timeoutMs?: number }): ShopifyCheckoutClient;
-  constructor(options: { baseUrl: string; token: string; timeoutMs?: number });
+  constructor(options: { baseUrl: string; token?: string; timeoutMs?: number });
+  readonly commerceOnly: boolean;
   searchOffers(input: { query: string; country: string; currency: string; limit?: number }): Promise<OfferSearchResult>;
   /** Reuse requestId for an identical retry. Supply checkoutId and a new requestId to update an existing checkout. */
   quoteOffer(input: {
     offerId: string; quantity: number; requestId: string; checkoutId?: string; delivery?: OfferDelivery;
   }): Promise<OfferQuote>;
+  /** Trusted backend only. Send the private CLI file unchanged and match the saved payment ID. */
+  startWalletCheckout(input: { handoff: Uint8Array; paymentId: string }): Promise<{ accepted: true; paymentId: string }>;
+  /** Existing backend integrations. An accepted submission still requires a Wallet receipt. */
+  startWalletCheckout(input: { checkoutUrl: string; checkoutToken: string }): Promise<{ accepted: true; paymentId: string }>;
   searchCatalog(input: { query: string; country: string; currency: string; limit?: number; cursor?: string }): Promise<CatalogSearchResult>;
   lookupCatalog(input: { url: string; country: string; currency: string }): Promise<CatalogSearchResult>;
   resolvePurchaseProduct(input: { url: string; country: string }): Promise<PurchaseProduct>;

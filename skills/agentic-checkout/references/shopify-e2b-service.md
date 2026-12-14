@@ -9,23 +9,36 @@ Use the existing `buy` MCP tool to compare offers across Shop Catalog and regist
 | `search_offers` | `POST /offers/search` | `query`, `country`, `currency`, optional `limit` | Offers with merchant, variant title or options when supplied, availability, and a reference price. `partial` indicates that some catalogs could not be searched. |
 | `quote_offer` | `POST /offers/quote` | `offer_id`, `quantity`, `request_id`, optional `delivery` and `checkout_id` | Merchant terms, currency, totals, checkout status, and the merchant's `checkout_url` when available. |
 
-Both HTTP routes require the checkout service bearer. Keep the bearer in the trusted MCP runtime or application backend. The MCP accepts each action inside its `request` object.
+Append each shopping path to `https://commerce.fluxapay.xyz/v1` with a Bearer AppToken or to `https://commerce.fluxapay.xyz/v1/{app_token}` without an Authorization header. Both the AppToken and the complete App Base URL may be shared publicly. Existing service clients use `https://commerce.fluxapay.xyz` with their private service bearer and original paths. MCP accepts each action inside its `request` object. [API reference](https://commerce.fluxapay.xyz/llms-full.txt)
 
 1. Choose the exact `offer_id` returned by search. An offer can start a new checkout for 15 minutes.
 2. Generate a UUID for `request_id`. If the same call is retried, keep that UUID and its original input. To refresh or add delivery details to the same merchant session, use its `checkout_id` and a new `request_id` with the same offer and quantity. Use an ISO country code in `delivery.country`, plus any available `postal_code`, `region`, `city`, `address1`, `address2`, `first_name`, `last_name`, and `phone`. Search again when the shipping country changes. Shop Catalog uses region and postal code as market hints. The merchant page collects the full address for those sessions.
 3. Use the returned currency and totals. If `amount_provisional` is true, the merchant can still change the amount or require additional information. Show the original HTTPS `checkout_url` only to the buyer. It opens the merchant's checkout and carries that session's state.
 
-Set `CHECKOUT_UCP_MERCHANTS` to a JSON array of merchant objects with `origin` and `name`. Optionally specify `api_origins` for a merchant's advertised API on another origin and `checkout_origins` for its trusted checkout origins. Configure these as exact HTTPS origins. With a configured registry, set `CHECKOUT_UCP_AGENT_PROFILE` to your public UCP 2026-08-25 platform profile URL at `/.well-known/ucp`. The platform profile advertises Shopping, Catalog Search, Checkout, and any supported extensions such as Fulfillment. Add `dev.shopify.catalog` for Shopify storefront search. Merchant additions are configured by the service operator. Shop Catalog participates by default. Set `CHECKOUT_OFFER_SHOP_CATALOG=false` to run against the registered merchants only.
-
-For example, register AgentMarket with `[{"origin":"https://r0rd1x-ks.myshopify.com","name":"AgentMarket"}]`. Search `Image Generation Deposit` in the US market with USD and quote the selected offer. A compatible Shopify checkout URL can be passed through the separate Wallet-authorized payment workflow described below. Non-Shopify sessions continue on the merchant's checkout.
-
 [UCP profile and discovery](https://ucp.dev/2026-08-25/specification/overview/) · [UCP checkout handoff](https://ucp.dev/2026-08-25/specification/shopping/checkout/#continue-url)
+
+## Register Shopify merchants
+
+Production registration writes to the production catalog. Registration requires the onboarding backend's private `X-API-Key`.
+
+```sh
+printf 'X-API-Key: %s\n' "$CHECKOUT_MERCHANT_ADMIN_API_KEY" | \
+  curl -q --fail-with-body -H @- https://commerce.fluxapay.xyz/v1/admin/merchants \
+  -H 'Content-Type: application/json' \
+  -d '{"shop_domain":"r0rd1x-ks.myshopify.com","name":"AgentMarket"}'
+```
+
+Submit a lowercase Shopify hostname and a display name. Use the ASCII `xn--` form for an internationalized hostname. The service verifies the shop's UCP catalog discovery and saves the registration before returning HTTP 200 with `shop_domain`, `name`, and `status: "active"`. Retrying with the same shop and name returns the same receipt. An existing domain with a different name returns 409. Invalid input or unsupported UCP discovery returns 422. Upstream failures return 502 or 504 and can be retried.
+
+Use `search_offers` in the same environment to confirm registration. For AgentMarket, search for `Image Generation Deposit` in the US market with USD and check the seller domain.
 
 ## Agent checkout with a browser card
 
-Use the Shopify catalog or storefront to select products and obtain the merchant's native checkout URL and payable amount. Send the URL and amount to Wallet under the buyer's approved VIC mandate. Wallet pushes the authorized payment to Browser Proxy. E2B reads the final Shopify quote after applying the buyer's address and redeems the CardVault capability only if the quote matches the currency and stays within the authorized amount. It fills Shopify's hosted credit card fields, completes any standard order review, and reports the verified receipt to Wallet. Poll the original Wallet payment for its outcome. [Wallet Browser Proxy contract](wallet-browser-handoff.md)
+After buyer approval, use FluxA Wallet CLI 0.6.7+ from a trusted backend. Run `fluxa-wallet agentic-payment-token create` and save the payment ID before submitting the private output file. Pass the unchanged bytes and saved ID to `startWalletCheckout({ handoff, paymentId })`. MCP exposes search and quote on Commerce. Keep Wallet credentials, private payment files and payment tokens out of model context. HTTP 202 acknowledges acceptance. Check the original ID with `fluxa-wallet agentic-payment-token status` and verify the order ID, amount and currency. [Wallet Browser Proxy v3 contract](wallet-browser-handoff.md)
 
 ## Purchase from the Shop catalog
+
+The following catalog, purchase and test workflows apply to separately configured Checkout instances. Use the public Commerce endpoints above for production shopping.
 
 Use `POST /catalog/search` for keyword discovery or `POST /catalog/lookup` with `{url,country,currency}` for a storefront link. Both return Shop catalog offers. Select an available variant and preserve its exact `id` and `seller.domain`. The variant ID can include attribution parameters.
 
@@ -39,7 +52,7 @@ When Shopify returns a ready checkout and an identifiable Shop Pay payment metho
 
 ## E2B test purchase demo
 
-Open the [FluxA QA shopping demo](https://checkout.fluxapay-qa.xyz/shopping-demo/) and connect with the QA service token. For local runs, use `/shopping-demo/` on the checkout service. It offers Shop catalog checkout alongside configured E2B test stores. After connecting, rediscover an existing purchase by opening its demo URL with `?purchase=<purchase-UUID>`. An agent can use the same workflow through the Node SDK, HTTP, or the MCP `buy` tool. The first step can be a keyword search through Shop MCP or resolution of a configured Shopify store's product URL. Discovery can return stores that have no test-payment integration. Use `GET /purchase-merchants` to determine which configured stores can accept a purchase.
+Open `/shopping-demo/` on the isolated QA instance and use the matching QA service token. Both public hostnames route shopping and merchant registration to production. It offers Shop catalog checkout alongside configured E2B test stores. After connecting, rediscover an existing purchase by opening its demo URL with `?purchase=<purchase-UUID>`. An agent can use the same workflow through the Node SDK, HTTP, or the MCP `buy` tool. The first step can be a keyword search through Shop MCP or resolution of a configured Shopify store's product URL. Discovery can return stores that have no test-payment integration. Use `GET /purchase-merchants` to determine which configured stores can accept a purchase.
 
 | Step | HTTP | SDK |
 | --- | --- | --- |

@@ -159,10 +159,11 @@ export class ShopifyCheckoutClient {
   #baseUrl;
   #token;
   #timeoutMs;
+  #versioned;
 
   static fromEnv({ timeoutMs } = {}) {
     const { CHECKOUT_SERVICE_URL: baseUrl, CHECKOUT_SERVICE_TOKEN: token } = process.env;
-    if (!baseUrl || !token) throw new TypeError("Set CHECKOUT_SERVICE_URL and CHECKOUT_SERVICE_TOKEN.");
+    if (!baseUrl) throw new TypeError("Set CHECKOUT_SERVICE_URL.");
     return new ShopifyCheckoutClient({ baseUrl, token, timeoutMs });
   }
 
@@ -173,16 +174,25 @@ export class ShopifyCheckoutClient {
         || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
       throw new TypeError("Expected an HTTPS service URL or a local HTTP service URL.");
     }
-    if (typeof token !== "string" || !token.length) {
-      throw new TypeError("Expected a service token.");
+    endpoint.pathname = endpoint.pathname.replace(/\/?$/, "/");
+    const pathToken = /^\/v1\/app_[A-Za-z0-9_-]+\/$/.test(endpoint.pathname);
+    this.#versioned = endpoint.pathname === "/v1/" || pathToken;
+    if (pathToken && token) {
+      throw new TypeError("Use the App Base URL without a separate bearer token.");
+    }
+    if (!pathToken && (typeof token !== "string" || !token.trim())) {
+      throw new TypeError("Set a bearer token or use the full App Base URL.");
     }
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
       throw new TypeError(`Expected timeoutMs to be an integer from 1 to ${MAX_TIMEOUT_MS}.`);
     }
-    endpoint.pathname = endpoint.pathname.replace(/\/?$/, "/");
     this.#baseUrl = endpoint;
     this.#token = token;
     this.#timeoutMs = timeoutMs;
+  }
+
+  get commerceOnly() {
+    return this.#versioned || this.#baseUrl.origin === "https://commerce.fluxapay.xyz";
   }
 
   async preview({ merchant, variantId, quantity = 1, country }) {
@@ -199,6 +209,19 @@ export class ShopifyCheckoutClient {
     return this.#request("offers/quote", "POST", {
       offer_id: offerId, quantity, request_id: requestId, checkout_id: checkoutId, delivery,
     }, (result, status) => isOfferQuote(result, status, checkoutId ?? requestId));
+  }
+
+  async startWalletCheckout({ handoff, paymentId, checkoutUrl, checkoutToken }) {
+    const path = this.#versioned ? "checkout-payments" : "v1/checkout-payments";
+    const usingFile = handoff !== undefined || paymentId !== undefined;
+    if (usingFile && (!(handoff instanceof Uint8Array) || !handoff.byteLength
+        || typeof paymentId !== "string" || !/^bpp_[A-Za-z0-9_-]{1,123}$/.test(paymentId))) {
+      throw new TypeError("Provide the Wallet CLI file bytes and the saved payment ID.");
+    }
+    return this.#request(path, "POST", usingFile ? handoff : { checkoutUrl, checkoutToken },
+      (result, status) => status === 202 && result?.accepted === true
+        && typeof result.paymentId === "string" && /^bpp_[A-Za-z0-9_-]{1,123}$/.test(result.paymentId)
+        && (!usingFile || result.paymentId === paymentId));
   }
 
   async searchCatalog({ query, country, currency, limit, cursor }) {
@@ -298,13 +321,14 @@ export class ShopifyCheckoutClient {
   }
 
   async #request(path, method, payload, validate = isAttemptResult) {
-    const headers = { authorization: `Bearer ${this.#token}`, accept: "application/json" };
+    const headers = { accept: "application/json" };
+    if (this.#token) headers.authorization = `Bearer ${this.#token}`;
     if (payload) headers["content-type"] = "application/json";
     const signal = AbortSignal.timeout(this.#timeoutMs);
     const response = await fetch(new URL(path, this.#baseUrl), {
       method,
       headers,
-      body: payload && JSON.stringify(payload),
+      body: payload instanceof Uint8Array ? payload : JSON.stringify(payload),
       signal,
       redirect: "error",
     });

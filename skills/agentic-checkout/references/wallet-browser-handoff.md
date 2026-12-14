@@ -1,14 +1,24 @@
-# FluxA Wallet Browser Proxy v2
+# FluxA AgenticCommerce 与 Wallet Browser Proxy v3
 
-Wallet 发起并管理已授权的 VIC 支付。Browser Proxy 在 E2B 浏览器内执行 Shopify 网页结账。优先传入 Shopify Storefront API 返回的 `checkoutUrl`（`/cart/c/…`，保留查询参数）。E2B 打开链接后绑定同一商户的原生结账会话。服务也接受可在新浏览器直接使用的原生 `/checkouts/…` 链接。支持 `*.myshopify.com` 和部署方配置的 Shopify 自定义结账域名。
+受信任的后端运行 FluxA Wallet CLI 0.6.7+，保存付款编号并将 CLI 生成的私有文件直接提交给 Commerce。AI 只接收必要的状态和订单信息。钱包登录凭据和付款令牌始终留在受信任的运行环境内。[付款接入指南](https://commerce.fluxapay.xyz/llms-full.txt)
 
 ## 环境配置
 
-公网地址 `https://checkout.fluxapay-qa.xyz` 上的 `/v1/browser-proxy/payments` 接入生产 Browser Proxy。搜索和报价使用 QA 服务。
+应用使用 `https://commerce.fluxapay.xyz/v1` 和 Bearer AppToken，或使用包含 AppToken 的完整地址 `https://commerce.fluxapay.xyz/v1/{app_token}`。已有服务凭据改用 `https://commerce.fluxapay.xyz` 并沿用原路径。
+
+## 付款与回执
+
+1. 买家确认商家、商品、数量、配送、币种和最高金额后，后端用 `fluxa-wallet agentic-payment-token create` 签发付款文件并保存 `paymentId`。使用原始结账链接和稳定的幂等键。
+2. 仅在 `token_issued` 且返回新的 `outputFile` 时，后端将私有文件原样 POST 到应用地址下的 `/checkout-payments`。原服务凭据使用 `/v1/checkout-payments`。交付后清理文件。HTTP 202 仅表示受理，需核对响应中的付款编号。
+3. 使用 `fluxa-wallet agentic-payment-token status --mandate "$MANDATE_ID" --payment-id "$PAYMENT_ID"` 查询原付款。状态为 `submitted` 且商家订单号、实付金额和币种核对通过后再报告成功。遇到超时、响应丢失或 `reconciliation_required` 时继续查原编号，避免重复支付。
+
+## 既有 Browser Proxy v2 接入
+
+以下配置适用于现有 Wallet 推单集成。新旧域名的搜索、报价、商家登记和付款接口都连接生产，测试使用独立的 QA 环境。
 
 | 配置 | QA Browser Proxy | 公网 Browser Proxy |
 | --- | --- | --- |
-| Wallet 的 `BROWSER_PROXY_BASE_URL` | 指向接入 QA Browser Proxy 的环境专用地址 | `https://checkout.fluxapay-qa.xyz` |
+| Wallet 的 `BROWSER_PROXY_BASE_URL` | 指向接入 QA Browser Proxy 的环境专用地址 | Wallet 已配置的生产 v2 回调地址 |
 | Browser Proxy 的 `FLUXA_WALLET_BASE_URL` | `https://walletapi.fluxapay-qa.xyz` | `https://walletapi.fluxapay.xyz` |
 | Wallet 的 `BROWSER_PROXY_CALLBACK_BASE_URL` | `https://walletapi.fluxapay-qa.xyz` | `https://walletapi.fluxapay.xyz` |
 | Browser Proxy 的 `CARDVAULT_ALLOWED_HOSTS` | `api.cardvault.fluxapay-qa.xyz` | `api.cardvault.fluxapay.xyz` |
