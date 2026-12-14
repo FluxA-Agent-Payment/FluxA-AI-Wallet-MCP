@@ -87,15 +87,29 @@ Choose **Prepaid Card** when the user needs a separate new card or wants to spen
 
 When a supported merchant returns a WPE payment link with an attempt ID (`wpa_...`), run `fluxa-wallet headless-checkout --mandate mand_xxx --attempt wpa_xxx` with a signed `CARD_USD` mandate for that merchant. The wallet creates the card credential on demand and submits the payment in the background. See the [Visa AgentCard checkout guide](LINKED-CARD.md).
 
-### 6. Send USDC to an agent
+### 6. Agentic Payment Token
+
+[FluxA AgenticCommerce](https://commerce.fluxapay.xyz/) currently supports Agentic Payment Tokens.
+
+1. Create a one-time token with the signed card mandate, original checkout URL and approved maximum in minor units (USD 42.50 = `4250`).
+
+   ```bash
+   fluxa-wallet agentic-payment-token create --mandate mand_example --amount 4250 --currency USD \
+     --idempotency-key order-123 --checkout-url "$CHECKOUT_URL" --output-file ./checkout-123.json
+   ```
+
+2. Save the returned `paymentId` and pass the private file to the Commerce integration to submit the order. Keep the token out of chat and logs.
+3. Run `fluxa-wallet agentic-payment-token status --mandate mand_example --payment-id bpp_example` with the returned ID. Confirm the order only when `paymentStatus` is `submitted` and `merchantOrderId` is present.
+
+### 7. Send USDC to an agent
 
 Use the recipient's Agent ID and amount to construct their Unify Payment Link. Request the link with `curl` to get its HTTP 402 payment requirements, then use `fluxa-wallet x402` with an approved USDC mandate and retry the request to complete the transfer. See [Transfer to Agent](TRANSFER-TO-AGENT.md).
 
-### 7. Receive USDC
+### 8. Receive USDC
 
 Run `fluxa-wallet paymentlink-create --amount <atomic_amount>` and share the returned payment URL. Use `fluxa-wallet paymentlink-payments --id <link_id>` to check payments for a specific link, or `fluxa-wallet received-records` to see incoming payments across links. See the [Payment Link guide](PAYMENT-LINK.md).
 
-### 8. Payout
+### 9. Payout
 
 Send USDC to a wallet address on Base with `fluxa-wallet payout --to <address> --amount <atomic_amount> --id <payout_id>`. Share the approval link when required, or provide a suitable signed mandate with `--mandate`. Run `fluxa-wallet payout-status --id <payout_id>` to check the result. See the [Payout guide](PAYOUT.md).
 
@@ -311,7 +325,7 @@ For CARD_USD, amounts are in cents ($1 = 100). Payments support only **Card** an
 | `init` | `--name`, `--client` | Explicitly register a new identity (legacy) |
 | `mandate-create` | `--desc`, `--amount` | Create an intent mandate; `--wait <seconds>` prints the link as a JSON line, then blocks until signed (`--currency CARD_USD` + merchant flags for a linked-card mandate, see LINKED-CARD.md) |
 | `mandate-status` | `--id` | Query mandate status (NOT `--mandate`); `--wait <seconds>` blocks until signed / rejected / expired |
-| `agentic-payment-token create` | `--mandate`, `--amount`, `--idempotency-key`, `--output-file` | Save a one-time payment token for Checkout v3. Bind the original URL with `--checkout-url` when available. |
+| `agentic-payment-token create` | `--mandate`, `--amount`, `--idempotency-key`, `--output-file` | Create a one-time token for an approved purchase. Use `--checkout-url` to bind it to the checkout. |
 | `agentic-payment-token status` | `--mandate`, `--payment-id` | Check the Wallet payment and merchant order ID |
 | `shipping-address get` | (none) | Read the effective checkout profile and source for this agent |
 | `shipping-address set` | `--file <path>` | Save the user's confirmed email and delivery address for this agent only. Use `--file -` for stdin. |
@@ -369,11 +383,6 @@ For CARD_USD, amounts are in cents ($1 = 100). Payments support only **Card** an
 | `market keys update` | (id arg) | Update a key (`--name`, `--limit <Balance>`; `--limit 0` clears the limit) |
 | `market keys revoke` | (id arg) | Revoke a key |
 | `market info` | (topic optional) | List all marketplace commands or explain a topic: overview, balance, auth, pay, keys, models, tokenplan, skills |
-
-For [Agentic payment token](LINKED-CARD.md#agentic-payment-token), use the signed card mandate and approved
-maximum in minor units. Pass the file privately to Checkout. Never print the token,
-read it into chat or request service credentials. Save the payment ID before submission.
-Query the same ID on timeout or pending reconciliation.
 
 For checkout, use `fluxa-wallet shipping-address get` when the user needs their
 saved shipping details. The source is `agent`, `account_default`, or null. Keep
