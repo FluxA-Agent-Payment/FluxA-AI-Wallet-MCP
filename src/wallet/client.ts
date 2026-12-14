@@ -9,6 +9,7 @@ const WALLET_APP = process.env.WALLET_APP || 'https://wallet.fluxapay.xyz';
 const CARD_SERVICE_API = process.env.CARD_SERVICE_API || 'https://agentcard.fluxapay.xyz';
 const CARD_API_PREFIX = '/api/v2';
 const AGENT_WALLET_APP = process.env.AGENT_WALLET_APP || 'https://agentwallet.fluxapay.xyz';
+import { checkoutReceipt, issuedCheckout } from './checkout.js';
 import { shippingResponse, type ShippingProfile } from './shippingAddress.js';
 import { CredentialError } from '../agent/credentialError.js';
 
@@ -1719,12 +1720,14 @@ export async function getAgentSelfStatus(
 async function walletJsonRequest<T>(
   path: string,
   jwt: string,
-  init: { method?: string; body?: unknown } = {}
+  init: { method?: string; body?: unknown; redirect?: RequestRedirect; signal?: AbortSignal } = {}
 ): Promise<{ status: number; body: T }> {
   const headers: Record<string, string> = { Authorization: `Bearer ${jwt}` };
   if (init.body !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetch(`${WALLET_API}${path}`, {
     method: init.method || 'GET',
+    redirect: init.redirect,
+    signal: init.signal,
     headers,
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
   });
@@ -1743,6 +1746,31 @@ async function walletJsonRequest<T>(
     throw new WalletApiError(message, response.status, { ...rest, code, message });
   }
   return { status: response.status, body: body as T };
+}
+
+export async function issueCheckoutToken(
+  jwt: string,
+  mandateId: string,
+  params: { amount: string; currency?: string; idempotencyKey: string; checkoutUrl?: string },
+) {
+  const { status, body } = await walletJsonRequest<unknown>(
+    `/api/mandates/agent/${encodeURIComponent(mandateId)}/checkout-tokens`, jwt,
+    { method: 'POST', body: params, redirect: 'error', signal: AbortSignal.timeout(30_000) },
+  );
+  // A replay after redemption or expiry returns the existing payment without a token.
+  const result = status === 201 ? issuedCheckout.parse(body) : checkoutReceipt.parse(body);
+  if (result.mandateId !== mandateId) throw new Error('Unexpected checkout mandate');
+  return result;
+}
+
+export async function getCheckoutPayment(jwt: string, mandateId: string, paymentId: string) {
+  const { body } = await walletJsonRequest<unknown>(
+    `/api/mandates/agent/${encodeURIComponent(mandateId)}/checkout-payments/${encodeURIComponent(paymentId)}`,
+    jwt, { redirect: 'error', signal: AbortSignal.timeout(30_000) },
+  );
+  const receipt = checkoutReceipt.parse(body);
+  if (receipt.mandateId !== mandateId || receipt.paymentId !== paymentId) throw new Error('Unexpected checkout receipt');
+  return receipt;
 }
 
 export async function getAgentShippingAddress(jwt: string) {

@@ -311,6 +311,8 @@ For CARD_USD, amounts are in cents ($1 = 100). Payments support only **Card** an
 | `init` | `--name`, `--client` | Explicitly register a new identity (legacy) |
 | `mandate-create` | `--desc`, `--amount` | Create an intent mandate; `--wait <seconds>` prints the link as a JSON line, then blocks until signed (`--currency CARD_USD` + merchant flags for a linked-card mandate, see LINKED-CARD.md) |
 | `mandate-status` | `--id` | Query mandate status (NOT `--mandate`); `--wait <seconds>` blocks until signed / rejected / expired |
+| `checkout token` | `--mandate`, `--amount`, `--idempotency-key`, `--output-file` | Issue a private Checkout v3 handoff. Bind the original URL with `--checkout-url` when available. |
+| `checkout status` | `--mandate`, `--payment-id` | Check the Wallet payment and merchant order ID |
 | `shipping-address get` | (none) | Read the effective checkout profile and source for this agent |
 | `shipping-address set` | `--file <path>` | Save the user's confirmed email and delivery address for this agent only. Use `--file -` for stdin. |
 | `linked-card list` | (none) | List the linked (source) cards in the user's wallet |
@@ -367,6 +369,11 @@ For CARD_USD, amounts are in cents ($1 = 100). Payments support only **Card** an
 | `market keys update` | (id arg) | Update a key (`--name`, `--limit <Balance>`; `--limit 0` clears the limit) |
 | `market keys revoke` | (id arg) | Revoke a key |
 | `market info` | (topic optional) | List all marketplace commands or explain a topic: overview, balance, auth, pay, keys, models, tokenplan, skills |
+
+For [Checkout v3](LINKED-CARD.md#checkout-v3), use the signed card mandate and approved
+maximum in minor units. Pass the file privately to Checkout. Never print the token,
+read it into chat or request service credentials. Save the payment ID before submission.
+Query the same ID on timeout or pending reconciliation.
 
 For checkout, use `fluxa-wallet shipping-address get` when the user needs their
 saved shipping details. The source is `agent`, `account_default`, or null. Keep

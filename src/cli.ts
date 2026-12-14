@@ -55,6 +55,9 @@ import {
   getAgentSelfStatus,
   listWalletTransactions,
   type TransactionScope,
+  getCheckoutPayment,
+  issueCheckoutToken,
+  WalletApiError,
   getAgentShippingAddress,
   setAgentShippingAddress,
   listLinkedCards,
@@ -65,6 +68,7 @@ import {
 } from './wallet/client.js';
 import { getUsdcMandate, isUsdcPayment, requestCliX402V2Payment as requestX402V2Payment } from './wallet/cliPayment.js';
 import { runCardFlow, type PrepaidCardCommandGroup } from './wallet/cardFlow.js';
+import { checkoutStatusOptions, checkoutTokenOptions } from './wallet/checkout.js';
 import { shippingProfile, type ShippingProfile } from './wallet/shippingAddress.js';
 import { cardAmount, cardSelector, cardProfile } from './wallet/cardOptions.js';
 import { createSingleUseCard, SingleUseCardError } from './wallet/singleUseCard.js';
@@ -164,6 +168,8 @@ COMMANDS:
   x402                      Generate x402 payment (delegates to x402-v3)
   mandate-create            Create an intent mandate (USDC / CARD_USD linked card)
   mandate-status            Query mandate status
+  checkout token            Issue a one-time checkout token into a private file
+  checkout status           Read payment status, actual amount and merchant order ID
   shipping-address get      Read this agent's effective checkout email and shipping address
   shipping-address set      Save this agent's shipping override from --file <path|->
   linked-card list          List the linked (source) cards in the user's wallet
@@ -527,7 +533,7 @@ function parseArgs(args: string[]): { command: string; options: Record<string, s
         optionStartIndex = 2;
       }
     }
-  } else if (command === 'mandate' || command === 'linked-card' || command === 'shipping-address') {
+  } else if (['mandate', 'linked-card', 'shipping-address', 'checkout'].includes(command)) {
     const subcommand = args[1];
     if (subcommand && !subcommand.startsWith('-')) {
       command = `${command} ${subcommand}`;
@@ -573,7 +579,8 @@ function parseArgs(args: string[]): { command: string; options: Record<string, s
         options[key] = value;
         i++;
       } else {
-        const requiresValue = command === 'shipping-address set' || command === 'linked-card single-use-card create' || command === 'transactions' || command.endsWith(' transactions');
+        const requiresValue = command.startsWith('checkout ') || command === 'shipping-address set' ||
+          command === 'linked-card single-use-card create' || command === 'transactions' || command.endsWith(' transactions');
         options[key] = requiresValue ? '' : 'true';
       }
     } else {
@@ -1019,6 +1026,29 @@ Examples:
   fluxa-wallet mandate-create --currency CARD_USD --desc "Buy a USB-C cable on Amazon, up to $30" --amount 3000 \\\\
     --merchant-name Amazon --merchant-url https://www.amazon.com --merchant-country US
   fluxa-wallet mandate-create --currency CARD_USD --desc "..." --amount 3000 --ext @ext.json`,
+
+  'checkout': `Usage: fluxa-wallet checkout <token | status> [options]
+
+Use "checkout token --help" to issue a one-time token, then "checkout status --help"
+to check a payment. Checkout service handles redemption with its own credentials.`,
+
+  'checkout token': `Usage: fluxa-wallet checkout token --mandate <mand_id> --amount <minor_units> --idempotency-key <key> --output-file <path> [--currency <ISO>] [--checkout-url <https_url>]
+
+Issue a token under an approved card mandate. This does not submit an order.
+  --amount            Approved maximum in minor units (USD 12.34 = 1234)
+  --idempotency-key   Stable key for one payment (1–128 letters, digits, . _ : -)
+  --output-file       New private JSON file for Checkout service (mode 0600)
+  --currency          Defaults to the mandate currency
+  --checkout-url      Bind to the original HTTPS checkout URL. If omitted, the
+                      trusted integration must add it before submission.
+
+Keep paymentId. A retry with identical parameters can rotate an unused token.
+If the payment already advanced, only the existing receipt is returned.`,
+
+  'checkout status': `Usage: fluxa-wallet checkout status --mandate <mand_id> --payment-id <bpp_id>
+
+Read one payment. Check paymentStatus, merchantOrderId and actualAmountMinor.
+For reconciliation_required, keep checking the same payment ID.`,
 
   'shipping-address': `Usage: fluxa-wallet shipping-address <get | set --file <path|->>
 Run "fluxa-wallet shipping-address set --help" for the JSON format.`,
@@ -2528,6 +2558,98 @@ function linkedCardError(err: any, fallback: string): CommandResult {
   };
 }
 
+async function openPrivateOutput(outputPath: string) {
+  const requestedPath = path.resolve(outputPath);
+  const destination = path.join(await realpath(path.dirname(requestedPath)), path.basename(requestedPath));
+  if (destination === path.join(await realpath(DATA_ROOT), 'audit.log')) {
+    throw new Error('Reserved wallet path');
+  }
+  return { destination, file: await open(destination, 'wx', 0o600) };
+}
+
+function checkoutError(err: unknown): CommandResult {
+  // Never echo a raw response, which may contain a one-time token or private URL.
+  const code = err instanceof WalletApiError ? apiErrorCode(err) : undefined;
+  const safeCode = code && /^[a-zA-Z0-9_-]{1,80}$/.test(code) && !code.startsWith('cpt_') ? code : 'checkout_request_failed';
+  const messages: Record<string, string> = {
+    buyer_profile_required: 'Provide the shipping address and checkout email before requesting a token.',
+    cardholder_name_required: 'Add the cardholder name in Wallet before requesting a token.',
+    idempotency_conflict: 'This key was used with different parameters. Check the original payment.',
+    feature_not_enabled: 'Checkout is not available for this wallet.',
+    payment_not_found: 'No payment found for this mandate and payment ID.',
+    checkout_host_not_allowed: 'The checkout host is outside the mandate scope.',
+    currency_mismatch: 'Use the mandate currency.',
+    insufficient_mandate_balance: 'Insufficient remaining mandate balance.',
+  };
+  const setup = err instanceof WalletApiError ? err.details?.setupUrl : undefined;
+  const tab = safeCode === 'buyer_profile_required' ? 'addresses' : safeCode === 'cardholder_name_required' ? 'cards' : null;
+  const setupUrl = tab && typeof setup === 'string' && /^https:\/\/[a-zA-Z0-9.-]+\/\?tab=(addresses|cards)$/.test(setup)
+    && setup.endsWith('=' + tab) ? setup : undefined;
+  return {
+    success: false,
+    code: safeCode,
+    error: Object.hasOwn(messages, safeCode) ? messages[safeCode] : 'Checkout request failed. Keep the original payment ID or retry with the same key and parameters.',
+    ...(setupUrl ? { details: { setupUrl } } : {}),
+  };
+}
+
+async function cmdCheckout(
+  command: 'checkout token' | 'checkout status',
+  options: Record<string, string>,
+  positionals: string[],
+): Promise<CommandResult> {
+  const parsed = (command === 'checkout token' ? checkoutTokenOptions : checkoutStatusOptions).safeParse(options);
+  if (positionals.length || !parsed.success) {
+    const field = !parsed.success && parsed.error.issues[0].path[0];
+    return { success: false, error: (field ? `Invalid or missing --${field}.\n` : '') + COMMAND_USAGE[command] };
+  }
+  const args = parsed.data;
+  const auth = await ensureValidJWT();
+  if (!auth) return { success: false, error: 'Wallet is not connected. Run "connect" first.' };
+
+  if ('payment-id' in args) {
+    try {
+      return rawJson(await getCheckoutPayment(auth.jwt, args.mandate, args['payment-id']));
+    } catch (err) {
+      return checkoutError(err);
+    }
+  }
+
+  // Reserve the file before issuance so a local name collision cannot rotate a live token.
+  const output = await openPrivateOutput(args['output-file']).catch(() => null);
+  if (!output) return { success: false, error: 'Choose a new --output-file in a writable directory.' };
+  const { file, destination } = output;
+  let saved = false;
+  try {
+    const checkoutUrl = args['checkout-url'];
+    const issued = await issueCheckoutToken(auth.jwt, args.mandate, {
+      amount: args.amount, currency: args.currency, idempotencyKey: args['idempotency-key'], checkoutUrl,
+    });
+    if (!('checkoutToken' in issued)) return rawJson(issued);
+    const { checkoutToken, ...receipt } = issued;
+    try {
+      await file.writeFile(JSON.stringify({ checkoutToken, checkoutUrl }) + '\n');
+      await file.close();
+      saved = true;
+    } catch {
+      return {
+        success: false, code: 'output_file_write_failed', details: { paymentId: receipt.paymentId },
+        error: 'Could not save the token. Retry with the same key and parameters and a new output file.',
+      };
+    }
+    await recordAudit({ event: 'checkout_token_issued', payment_id: receipt.paymentId, mandate_id: args.mandate })
+      .catch(() => console.error('Could not record the checkout audit event.'));
+    return rawJson({ ...receipt, outputFile: destination });
+  } catch (err) {
+    return checkoutError(err);
+  } finally {
+    if (!saved) {
+      await file.close().catch(() => {});
+      await unlink(destination).catch(() => {});
+    }
+  }
+}
+
 async function cmdShippingAddress(
   command: 'shipping-address get' | 'shipping-address set',
   options: Record<string, string>,
@@ -2706,12 +2828,7 @@ async function cmdSingleUseCardCreate(options: Record<string, string>, positiona
   let file: FileHandle | undefined;
   if (outputOption !== undefined) {
     try {
-      const requestedPath = path.resolve(outputOption);
-      destination = path.join(await realpath(path.dirname(requestedPath)), path.basename(requestedPath));
-      if (destination === path.join(await realpath(DATA_ROOT), 'audit.log')) {
-        return { success: false, error: '--output-file cannot be the wallet audit log.' };
-      }
-      file = await open(destination, 'wx', 0o600);
+      ({ destination, file } = await openPrivateOutput(outputOption));
     } catch {
       return { success: false, error: 'Could not create --output-file. Choose a new file in a writable directory.' };
     }
@@ -3845,6 +3962,13 @@ async function main() {
       break;
     case 'mandate-status':
       result = await cmdMandateStatus(options);
+      break;
+    case 'checkout':
+      result = { success: false, error: COMMAND_USAGE.checkout };
+      break;
+    case 'checkout token':
+    case 'checkout status':
+      result = await cmdCheckout(command, options, positionals);
       break;
     case 'shipping-address':
       result = { success: false, error: COMMAND_USAGE[command] };
