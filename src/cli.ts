@@ -168,8 +168,8 @@ COMMANDS:
   x402                      Generate x402 payment (delegates to x402-v3)
   mandate-create            Create an intent mandate (USDC / CARD_USD linked card)
   mandate-status            Query mandate status
-  checkout token            Issue a one-time checkout token into a private file
-  checkout status           Read payment status, actual amount and merchant order ID
+  agentic-payment-token create   Save a one-time payment token to a private file
+  agentic-payment-token status   Read payment status, actual amount and merchant order ID
   shipping-address get      Read this agent's effective checkout email and shipping address
   shipping-address set      Save this agent's shipping override from --file <path|->
   linked-card list          List the linked (source) cards in the user's wallet
@@ -533,7 +533,7 @@ function parseArgs(args: string[]): { command: string; options: Record<string, s
         optionStartIndex = 2;
       }
     }
-  } else if (['mandate', 'linked-card', 'shipping-address', 'checkout'].includes(command)) {
+  } else if (['mandate', 'linked-card', 'shipping-address', 'agentic-payment-token'].includes(command)) {
     const subcommand = args[1];
     if (subcommand && !subcommand.startsWith('-')) {
       command = `${command} ${subcommand}`;
@@ -579,7 +579,7 @@ function parseArgs(args: string[]): { command: string; options: Record<string, s
         options[key] = value;
         i++;
       } else {
-        const requiresValue = command.startsWith('checkout ') || command === 'shipping-address set' ||
+        const requiresValue = command.startsWith('agentic-payment-token ') || command === 'shipping-address set' ||
           command === 'linked-card single-use-card create' || command === 'transactions' || command.endsWith(' transactions');
         options[key] = requiresValue ? '' : 'true';
       }
@@ -1027,12 +1027,14 @@ Examples:
     --merchant-name Amazon --merchant-url https://www.amazon.com --merchant-country US
   fluxa-wallet mandate-create --currency CARD_USD --desc "..." --amount 3000 --ext @ext.json`,
 
-  'checkout': `Usage: fluxa-wallet checkout <token | status> [options]
+  'agentic-payment-token': `Usage: fluxa-wallet agentic-payment-token <create | status> [options]
 
-Use "checkout token --help" to issue a one-time token, then "checkout status --help"
-to check a payment. Checkout service handles redemption with its own credentials.`,
+  create   Issue a one-time token for Checkout service under a signed card mandate.
+  status   Look up a payment by its payment ID and mandate ID.
 
-  'checkout token': `Usage: fluxa-wallet checkout token --mandate <mand_id> --amount <minor_units> --idempotency-key <key> --output-file <path> [--currency <ISO>] [--checkout-url <https_url>]
+Use "fluxa-wallet agentic-payment-token <command> --help" for options.`,
+
+  'agentic-payment-token create': `Usage: fluxa-wallet agentic-payment-token create --mandate <mand_id> --amount <minor_units> --idempotency-key <key> --output-file <path> [--currency <ISO>] [--checkout-url <https_url>]
 
 Issue a token under an approved card mandate. This does not submit an order.
   --amount            Approved maximum in minor units (USD 12.34 = 1234)
@@ -1045,7 +1047,7 @@ Issue a token under an approved card mandate. This does not submit an order.
 Keep paymentId. A retry with identical parameters can rotate an unused token.
 If the payment already advanced, only the existing receipt is returned.`,
 
-  'checkout status': `Usage: fluxa-wallet checkout status --mandate <mand_id> --payment-id <bpp_id>
+  'agentic-payment-token status': `Usage: fluxa-wallet agentic-payment-token status --mandate <mand_id> --payment-id <bpp_id>
 
 Read one payment. Check paymentStatus, merchantOrderId and actualAmountMinor.
 For reconciliation_required, keep checking the same payment ID.`,
@@ -2593,12 +2595,12 @@ function checkoutError(err: unknown): CommandResult {
   };
 }
 
-async function cmdCheckout(
-  command: 'checkout token' | 'checkout status',
+async function cmdAgenticPaymentToken(
+  command: 'agentic-payment-token create' | 'agentic-payment-token status',
   options: Record<string, string>,
   positionals: string[],
 ): Promise<CommandResult> {
-  const parsed = (command === 'checkout token' ? checkoutTokenOptions : checkoutStatusOptions).safeParse(options);
+  const parsed = (command === 'agentic-payment-token create' ? checkoutTokenOptions : checkoutStatusOptions).safeParse(options);
   if (positionals.length || !parsed.success) {
     const field = !parsed.success && parsed.error.issues[0].path[0];
     return { success: false, error: (field ? `Invalid or missing --${field}.\n` : '') + COMMAND_USAGE[command] };
@@ -3963,12 +3965,12 @@ async function main() {
     case 'mandate-status':
       result = await cmdMandateStatus(options);
       break;
-    case 'checkout':
-      result = { success: false, error: COMMAND_USAGE.checkout };
+    case 'agentic-payment-token':
+      result = { success: false, error: COMMAND_USAGE[command] };
       break;
-    case 'checkout token':
-    case 'checkout status':
-      result = await cmdCheckout(command, options, positionals);
+    case 'agentic-payment-token create':
+    case 'agentic-payment-token status':
+      result = await cmdAgenticPaymentToken(command, options, positionals);
       break;
     case 'shipping-address':
       result = { success: false, error: COMMAND_USAGE[command] };

@@ -21,7 +21,7 @@ const receipt = {
 };
 const issued = { ...receipt, checkoutToken, expiresAt: '2099-01-02T00:00:00Z' };
 
-test('checkout v3 CLI', async t => {
+test('agentic-payment-token CLI for Checkout v3', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'wallet-checkout-'));
   const calls = [];
   let reply;
@@ -42,15 +42,30 @@ test('checkout v3 CLI', async t => {
   const url = `http://127.0.0.1:${server.address().port}`;
   const env = { ...process.env, AGENT_ID: 'test', AGENT_TOKEN: 'test', AGENT_JWT: jwt, WALLET_API: url, FLUXA_DATA_DIR: dir };
   const run = async (...args) => {
-    const result = await exec(process.execPath, [cli, 'checkout', ...args], { env, timeout: 10000 }).catch(e => e);
+    const result = await exec(process.execPath, [cli, 'agentic-payment-token', ...args], { env, timeout: 10000 }).catch(e => e);
     assert.doesNotMatch(result.stdout + result.stderr, /private_token|private_key|private_buyer|private_service/);
     return { exit: result.code ?? 0, ...JSON.parse(result.stdout) };
   };
-  const tokenArgs = ['token', '--mandate', 'mand_order', '--amount', '4250', '--idempotency-key', 'order:1'];
+  const tokenArgs = ['create', '--mandate', 'mand_order', '--amount', '4250', '--idempotency-key', 'order:1'];
   const token = (file, ...args) => run(...tokenArgs, '--output-file', file, ...args);
   const status = () => run('status', '--mandate', 'mand_order', '--payment-id', 'bpp_test');
   const output = path.join(dir, 'handoff.json');
   const missing = async file => assert.rejects(stat(file), { code: 'ENOENT' });
+
+  await t.test('advertises create and status under agentic-payment-token only', async () => {
+    const help = async (...args) => (await exec(process.execPath, [cli, ...args, '--help'], { env })).stdout;
+    const global = await help();
+    assert.match(global, /^  agentic-payment-token create /m);
+    assert.match(global, /^  agentic-payment-token status /m);
+    assert.doesNotMatch(global, /^  checkout (token|status) /m);
+    assert.match(global, /^  headless-checkout /m);
+    assert.match(await help('agentic-payment-token'), /<create \| status>/);
+    for (const verb of ['create', 'status']) {
+      const usage = await help('agentic-payment-token', verb);
+      assert.ok(usage.startsWith('Usage: fluxa-wallet agentic-payment-token ' + verb + ' '));
+    }
+    assert.equal(calls.length, 0);
+  });
 
   await t.test('validates parameters and reserves a fresh file before asking for a token', async () => {
     const exists = path.join(dir, 'existing');
@@ -58,8 +73,8 @@ test('checkout v3 CLI', async t => {
     for (const response of [
       await token(exists), await run(...tokenArgs), await token(output, '--currency', 'xx'),
       await token(output, '--checkout-url', 'http://example.com'), await token(output, '--unexpected'),
-      await run('token', '--mandate', 'mand_order', '--amount', '0', '--idempotency-key', 'x', '--output-file', output),
-      await run('token', '--mandate', 'mand_order', '--amount', '1', '--output-file', output),
+      await run('create', '--mandate', 'mand_order', '--amount', '0', '--idempotency-key', 'x', '--output-file', output),
+      await run('create', '--mandate', 'mand_order', '--amount', '1', '--output-file', output),
       await run('status', '--mandate', 'mand_order', '--payment-id', '../wrong'),
     ]) assert.equal(response.exit, 1);
     assert.equal(await readFile(exists, 'utf8'), 'original');

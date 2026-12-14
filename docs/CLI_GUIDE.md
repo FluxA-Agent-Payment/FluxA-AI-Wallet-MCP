@@ -73,19 +73,19 @@ Run `fluxa-wallet <command> --help` for the full option list of any command.
 | `agent-vc` | Issue a short-lived agent VC for a third party (`--audience`, `--challenge`) |
 | `help` | Show usage information |
 
-## Checkout v3
+## Agentic payment token
 
-Use an authorized card mandate and the buyer's approved maximum in minor units.
+For Checkout v3, use an authorized card mandate and the buyer's approved maximum in minor units.
 For USD 42.50, pass `4250`. Reuse one idempotency key per payment.
 
 ```bash
-fluxa-wallet checkout token --mandate mand_example --amount 4250 --currency USD \
+fluxa-wallet agentic-payment-token create --mandate mand_example --amount 4250 --currency USD \
   --idempotency-key order-123 --checkout-url "$CHECKOUT_URL" \
   --output-file ./checkout-123.json
-fluxa-wallet checkout status --mandate mand_example --payment-id bpp_example
+fluxa-wallet agentic-payment-token status --mandate mand_example --payment-id bpp_example
 ```
 
-1. `checkout token` calls `POST /api/mandates/agent/:mandateId/checkout-tokens`.
+1. `agentic-payment-token create` calls `POST /api/mandates/agent/:mandateId/checkout-tokens`.
    Save the returned `paymentId`. The new, owner-only file contains `checkoutToken`
    and the original `checkoutUrl`. If the URL is omitted, the trusted integration
    must supply it when submitting the order. Currency defaults to the mandate currency.
@@ -93,7 +93,7 @@ fluxa-wallet checkout status --mandate mand_example --payment-id bpp_example
    after handoff. Keep its contents out of chat, logs and source control. Checkout
    service calls `POST /v1/browser-proxy/tokens/redeem` using its own credentials.
    The Agent JWT cannot redeem a token. Issuing the token alone places no order.
-3. `checkout status` calls `GET /api/mandates/agent/:mandateId/checkout-payments/:paymentId`.
+3. `agentic-payment-token status` calls `GET /api/mandates/agent/:mandateId/checkout-payments/:paymentId`.
    Confirm `paymentStatus: submitted` and `merchantOrderId`, then read
    `actualAmountMinor` and `currency`. For a pending or uncertain outcome, keep
    querying the same ID. A failed payment may include `failureCode` and `failureReason`.
