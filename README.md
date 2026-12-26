@@ -1,5 +1,7 @@
 # FluxA AI Wallet MCP
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-fluxa-agent-payment-fluxa-ai-wallet-mcp-3e989b9b/badge.svg)](https://www.tensorblock.co/mcp/servers/github-fluxa-agent-payment-fluxa-ai-wallet-mcp-3e989b9b)
+
 MCP server for FluxA AI Wallet with x402 (EIP-3009 exact) payment support.
 
 ## Packages
