@@ -10,6 +10,6 @@ try {
   registerBuyTool(server, client);
   await server.connect(new StdioServerTransport());
 } catch {
-  console.error("Check CHECKOUT_SERVICE_URL and use either an App Base URL or a separate bearer token.");
+  console.error("Check the public Commerce endpoint or the configured catalog credentials.");
   process.exitCode = 1;
 }

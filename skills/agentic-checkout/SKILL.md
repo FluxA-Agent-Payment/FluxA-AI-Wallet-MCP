@@ -1,6 +1,6 @@
 ---
 name: fluxa agentic checkout
-description: Use FluxA AgenticCommerce to search Shopify products, compare quotes and check buyer-authorized Wallet orders. Also supports isolated test purchases and local checkout automation. Use it when an AI agent needs to open a product or checkout link, attempt deterministic Playwright checkout on currently supported surfaces, autofill contact, delivery, card, and billing fields, and stop in a clean handoff state when CAPTCHA, Cloudflare, OTP, 3DS, unsupported merchants, or store-specific flows require a human operator to finish the purchase.
+description: Use FluxA AgenticCommerce to find independent stores, compare products, request quotes and check buyer-authorized orders. Also supports isolated test purchases and local checkout automation. Use it when an AI agent needs to open a product or checkout link, attempt deterministic Playwright checkout on currently supported surfaces, autofill contact, delivery, card, and billing fields, and stop in a clean handoff state when CAPTCHA, Cloudflare, OTP, 3DS, unsupported merchants, or store-specific flows require a human operator to finish the purchase.
 ---
 
 # FluxA Agentic Checkout
@@ -16,7 +16,11 @@ Use this skill as the release-grade operator runbook for checkout automation. It
 
 For production shopping read the [agent guide](https://commerce.fluxapay.xyz/agent.md). Use `https://commerce.fluxapay.xyz/v1` with the application's Bearer AppToken or the complete `https://commerce.fluxapay.xyz/v1/{app_token}` without a separate bearer. The AppToken and its complete base URL may be shared publicly. Keep service credentials, merchant keys, buyer links and payment files private.
 
-To search across the Shop catalog and registered UCP merchants, call the `buy` MCP tool with `search_offers`. Select a returned `offer_id` and call `quote_offer` with the desired quantity. Present the merchant's quote and use its `checkout_url` to continue. See [Offer search and checkout quotes](references/shopify-e2b-service.md#offer-search-and-checkout-quotes).
+Use Commerce `buy` for shopping. For a named store, call `search_merchants` and keep the returned domain. For a product request, start with `search_offers` in the buyer’s country and currency. For `listing_only: true`, show the storefront at `store_url`. There is no verified offer to quote.
+
+To browse saved products, call `buy` with `search_offers`, `query: "*"` and `indexed_offset: 0`. Pass each `next_indexed_offset` back as `indexed_offset` with unchanged filters until it is null. Omit the offset and pass the exact `merchant` for a live lookup. Check `price_status` on each offer. A live lookup can still return indexed prices. Use `quote_offer` only when `actions` contains `quote`. If only `open_product` is available, share the product page. See [Offer search and checkout quotes](references/shopify-e2b-service.md#offer-search-and-checkout-quotes).
+
+Standalone `buy` provides search and quotes. For [public Link checkout](https://commerce.fluxapay.xyz/agent.md#public-link-checkout), the host must create a private buyer session before quoting. Ask only for missing information. For Wallet, follow the authorization steps below.
 
 Stop at the requested step. Before payment confirm the seller, item, quantity, delivery, currency and maximum charge. The trusted backend uses FluxA Wallet CLI 0.6.7+ to run `agentic-payment-token create`, saves the payment ID and submits the private file unchanged to Commerce. Keep Wallet credentials and payment tokens out of AI inputs and logs. HTTP 202 acknowledges submission. Use `agentic-payment-token status` with the original ID and verify the order ID, currency and amount before reporting success. [Wallet Browser Proxy](references/wallet-browser-handoff.md)
 

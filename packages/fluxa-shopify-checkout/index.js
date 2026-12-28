@@ -44,7 +44,10 @@ function isOfferSearchResult(result, status) {
       && Array.isArray(offer.options) && offer.options.every(option =>
         typeof option?.name === "string" && typeof option.label === "string")
       && Number.isSafeInteger(offer.price?.amount) && offer.price.amount >= 0
-      && isCurrency(offer.price.currency) && typeof offer.available === "boolean");
+      && isCurrency(offer.price.currency) && typeof offer.available === "boolean"
+      && (offer.product_url === undefined || isHttpsUrl(offer.product_url))
+      && (offer.actions === undefined || Array.isArray(offer.actions) &&
+        offer.actions.every(action => ["quote", "open_product"].includes(action))));
 }
 
 function isOptionalString(value) {
@@ -155,6 +158,8 @@ function isAttemptResult(result, statusCode) {
   return ATTEMPT_FAILURES.has(result?.status) && result.order_id === undefined;
 }
 
+const PUBLIC_CATALOG = "https://commerce.fluxapay.xyz/v1/";
+
 export class ShopifyCheckoutClient {
   #baseUrl;
   #token;
@@ -175,12 +180,12 @@ export class ShopifyCheckoutClient {
       throw new TypeError("Expected an HTTPS service URL or a local HTTP service URL.");
     }
     endpoint.pathname = endpoint.pathname.replace(/\/?$/, "/");
-    const pathToken = /^\/v1\/app_[A-Za-z0-9_-]+\/$/.test(endpoint.pathname);
-    this.#versioned = endpoint.pathname === "/v1/" || pathToken;
+    const pathToken = /^\/(?:v1|merchant\/[a-z0-9.-]+\/api)\/app_[A-Za-z0-9_-]+\/$/.test(endpoint.pathname);
+    this.#versioned = /^\/(?:v1|merchant\/[a-z0-9.-]+\/api)\/$/.test(endpoint.pathname) || pathToken;
     if (pathToken && token) {
       throw new TypeError("Use the App Base URL without a separate bearer token.");
     }
-    if (!pathToken && (typeof token !== "string" || !token.trim())) {
+    if (!pathToken && endpoint.href !== PUBLIC_CATALOG && (typeof token !== "string" || !token.trim())) {
       throw new TypeError("Set a bearer token or use the full App Base URL.");
     }
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
@@ -201,13 +206,20 @@ export class ShopifyCheckoutClient {
       (result, status) => status === 200 && isPreviewResult(result, payload));
   }
 
-  async searchOffers({ query, country, currency, limit }) {
-    return this.#request("offers/search", "POST", { query, country, currency, limit }, isOfferSearchResult);
+  async searchMerchants({ query, after, limit } = {}) {
+    return this.#request("merchants/search", "POST", { query, after, limit }, (result, status) =>
+      status === 200 && Array.isArray(result?.merchants) && (result.next === null || typeof result.next === "string")
+      && result.merchants.every(m => typeof m?.name === "string" && typeof m.domain === "string"));
   }
 
-  async quoteOffer({ offerId, quantity, requestId, checkoutId, delivery }) {
+  async searchOffers({ query, country, currency, limit, merchant, brand, inStock, maxAmount, sort, indexedOffset }) {
+    return this.#request("offers/search", "POST", { query, country, currency, limit, merchant, brand,
+      in_stock: inStock, max_amount: maxAmount, sort, indexed_offset: indexedOffset }, isOfferSearchResult);
+  }
+
+  async quoteOffer({ offerId, quantity, requestId, checkoutId, delivery, fulfillmentOptionId, email }) {
     return this.#request("offers/quote", "POST", {
-      offer_id: offerId, quantity, request_id: requestId, checkout_id: checkoutId, delivery,
+      offer_id: offerId, quantity, request_id: requestId, checkout_id: checkoutId, delivery, email, fulfillment_option_id: fulfillmentOptionId,
     }, (result, status) => isOfferQuote(result, status, checkoutId ?? requestId));
   }
 
@@ -321,10 +333,18 @@ export class ShopifyCheckoutClient {
   }
 
   async #request(path, method, payload, validate = isAttemptResult) {
+    const signal = AbortSignal.timeout(this.#timeoutMs);
+    if (this.#baseUrl.href === PUBLIC_CATALOG && !this.#token) {
+      const access = await fetch(new URL("/catalog/access", PUBLIC_CATALOG), { redirect: "error", signal });
+      const token = access.ok && (await access.json()).app_token;
+      if (typeof token !== "string" || !/^app_[a-zA-Z0-9_-]{43}$/.test(token)) {
+        throw new CheckoutApiError(503, "Public catalog access is unavailable.");
+      }
+      this.#token = token;
+    }
     const headers = { accept: "application/json" };
     if (this.#token) headers.authorization = `Bearer ${this.#token}`;
     if (payload) headers["content-type"] = "application/json";
-    const signal = AbortSignal.timeout(this.#timeoutMs);
     const response = await fetch(new URL(path, this.#baseUrl), {
       method,
       headers,

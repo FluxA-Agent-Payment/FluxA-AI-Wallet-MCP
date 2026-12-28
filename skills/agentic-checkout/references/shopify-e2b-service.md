@@ -2,16 +2,34 @@
 
 ## Offer search and checkout quotes
 
-Use the existing `buy` MCP tool to compare offers across Shop Catalog and registered merchants. The Node SDK exposes the same operations as `searchOffers` and `quoteOffer`. The service selects the merchant's advertised UCP MCP or REST transport.
+Use `buy` across the FluxA AgenticCommerce catalog. The Node SDK exposes `searchMerchants`, `searchOffers` and `quoteOffer`. Commerce selects the appropriate source.
+
+For the public catalog, set `CHECKOUT_SERVICE_URL=https://commerce.fluxapay.xyz/v1` and unset `CHECKOUT_SERVICE_TOKEN`. The Node client and standalone MCP server fetch the public AppToken from `GET /catalog/access` on the first request. Keep an issued store or app URL unchanged to stay within its scope.
+
+```sh
+npm ci --prefix packages/fluxa-shopify-checkout
+export CHECKOUT_SERVICE_URL=https://commerce.fluxapay.xyz/v1
+unset CHECKOUT_SERVICE_TOKEN
+node packages/fluxa-shopify-checkout/mcp-server.js
+```
+
+Connect over stdio. Find the store with `{"request":{"action":"search_merchants","query":"daybreakcoffee"}}`. Use its returned domain in the second call.
+
+```json
+{"request":{"action":"search_offers","merchant":"www.daybreakcoffee.com","query":"*","country":"US","currency":"USD","limit":2,"indexed_offset":0}}
+```
+
+To browse saved products, call `buy` with `search_offers`, `query: "*"` and `indexed_offset: 0`. Pass each `next_indexed_offset` back as `indexed_offset` with unchanged filters until it is null. Omit the offset and pass the exact `merchant` for a live lookup. Check `price_status` on each offer. A live lookup can still return indexed prices. Commerce can add newly observed products and update variants in automatically discovered public catalogs during live searches. The shopping agent needs no catalog write access.
 
 | MCP action | HTTP | Input | Result |
 | --- | --- | --- | --- |
-| `search_offers` | `POST /offers/search` | `query`, `country`, `currency`, optional `limit` | Offers with merchant, variant title or options when supplied, availability, and a reference price. `partial` indicates that some catalogs could not be searched. |
-| `quote_offer` | `POST /offers/quote` | `offer_id`, `quantity`, `request_id`, optional `delivery` and `checkout_id` | Merchant terms, currency, totals, checkout status, and the merchant's `checkout_url` when available. |
+| `search_merchants` | `POST /merchants/search` | Optional `query`, `limit`, `after` | Pass `next` as `after`. For `listing_only: true`, show the storefront at `store_url`. There is no verified offer to quote. |
+| `search_offers` | `POST /offers/search` | `query`, `country`, `currency`, optional `merchant`, `brand`, `in_stock`, `sort`, `max_amount`, `limit`, `indexed_offset` | Offers with merchant, variant title or options when supplied, availability, and a reference price. `partial` indicates that some catalogs could not be searched. |
+| `quote_offer` | `POST /offers/quote` | `offer_id`, `quantity`, `request_id`, optional `email`, `delivery`, `fulfillment_option_id` and `checkout_id` | Merchant terms, currency, totals, checkout status, and the merchant's `checkout_url` when available. |
 
 Append each shopping path to `https://commerce.fluxapay.xyz/v1` with a Bearer AppToken or to `https://commerce.fluxapay.xyz/v1/{app_token}` without an Authorization header. Both the AppToken and the complete App Base URL may be shared publicly. Existing service clients use `https://commerce.fluxapay.xyz` with their private service bearer and original paths. MCP accepts each action inside its `request` object. [API reference](https://commerce.fluxapay.xyz/llms-full.txt)
 
-1. Choose the exact `offer_id` returned by search. An offer can start a new checkout for 15 minutes.
+1. Choose an `offer_id` whose `actions` include `quote`. For `needs_information`, ask for the missing fields and update the same checkout. An offer can start a new checkout for 15 minutes.
 2. Generate a UUID for `request_id`. If the same call is retried, keep that UUID and its original input. To refresh or add delivery details to the same merchant session, use its `checkout_id` and a new `request_id` with the same offer and quantity. Use an ISO country code in `delivery.country`, plus any available `postal_code`, `region`, `city`, `address1`, `address2`, `first_name`, `last_name`, and `phone`. Search again when the shipping country changes. Shop Catalog uses region and postal code as market hints. The merchant page collects the full address for those sessions.
 3. Use the returned currency and totals. If `amount_provisional` is true, the merchant can still change the amount or require additional information. Show the original HTTPS `checkout_url` only to the buyer. It opens the merchant's checkout and carries that session's state.
 

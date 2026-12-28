@@ -75,6 +75,14 @@ export type NativeCheckoutQuote = NativeCartSummary & {
 };
 
 export type Offer = {
+  protocol?: string;
+  checkout_protocol?: "ucp" | "acp";
+  actions?: Array<"quote" | "open_product">;
+  brand?: string; image?: string; comparison_id?: string; product_url?: string;
+  price_status?: "indexed" | "live"; observed_at?: string;
+  product_id?: string;
+  /** Stable numeric variant ID, when verified for the scoped Shopify catalog. */
+  variant_id?: string;
   offer_id: string;
   merchant: string;
   merchant_name: string;
@@ -86,7 +94,7 @@ export type Offer = {
   available: boolean;
 };
 
-export type OfferSearchResult = { offers: Offer[]; partial: boolean };
+export type OfferSearchResult = { offers: Offer[]; partial: boolean; next_indexed_offset?: number | null };
 
 export type OfferDelivery = {
   country: string;
@@ -104,6 +112,11 @@ export type OfferQuote = Pick<NativeCartSummary, "merchant" | "currency" | "tota
   checkout_id: string;
   amount_provisional: boolean;
   status: "quoted" | "requires_action" | "needs_information" | "expired";
+  required_fields?: Array<"email" | "delivery" | "fulfillment_option_id">;
+  quote_request_id?: string;
+  product_url?: string;
+  payment_methods?: Array<"link" | "link_card" | "link_spt" | "fluxa_wallet">;
+  shipping_choices?: Array<{id: string; title: string}>;
   checkout_url?: string;
 };
 
@@ -186,10 +199,14 @@ export class ShopifyCheckoutClient {
   static fromEnv(options?: { timeoutMs?: number }): ShopifyCheckoutClient;
   constructor(options: { baseUrl: string; token?: string; timeoutMs?: number });
   readonly commerceOnly: boolean;
-  searchOffers(input: { query: string; country: string; currency: string; limit?: number }): Promise<OfferSearchResult>;
+  searchMerchants(input?: {query?: string; after?: string; limit?: number}): Promise<{
+    merchants: Array<{domain: string; name: string; protocol: string; listing_only?: boolean; store_url?: string}>; next: string | null;
+  }>;
+  searchOffers(input: { query: string; country: string; currency: string; limit?: number; merchant?: string;
+    brand?: string; inStock?: boolean; indexedOffset?: number; maxAmount?: number; sort?: "relevance" | "price_asc" | "price_desc" }): Promise<OfferSearchResult>;
   /** Reuse requestId for an identical retry. Supply checkoutId and a new requestId to update an existing checkout. */
   quoteOffer(input: {
-    offerId: string; quantity: number; requestId: string; checkoutId?: string; delivery?: OfferDelivery;
+    offerId: string; quantity: number; requestId: string; checkoutId?: string; delivery?: OfferDelivery; fulfillmentOptionId?: string; email?: string;
   }): Promise<OfferQuote>;
   /** Trusted backend only. Send the private CLI file unchanged and match the saved payment ID. */
   startWalletCheckout(input: { handoff: Uint8Array; paymentId: string }): Promise<{ accepted: true; paymentId: string }>;
