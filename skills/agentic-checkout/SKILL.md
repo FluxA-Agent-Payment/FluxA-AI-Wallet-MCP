@@ -6,7 +6,7 @@ description: Use FluxA AgenticCommerce to find independent stores, compare produ
 # FluxA Agentic Checkout
 
 
-**Skill version: 0.5.0** | **FluxA AgenticCommerce, Shopify test purchases and local checkout automation**
+**Skill version: 0.6.0** | **FluxA AgenticCommerce, Shopify test purchases and local checkout automation**
 
 ## Overview
 
@@ -20,7 +20,9 @@ Use Commerce `buy` for shopping. For a named store, call `search_merchants` and 
 
 To browse saved products, call `buy` with `search_offers`, `query: "*"` and `indexed_offset: 0`. Pass each `next_indexed_offset` back as `indexed_offset` with unchanged filters until it is null. Omit the offset and pass the exact `merchant` for a live lookup. Check `price_status` on each offer. A live lookup can still return indexed prices. Use `quote_offer` only when `actions` contains `quote`. If only `open_product` is available, share the product page. See [Offer search and checkout quotes](references/shopify-e2b-service.md#offer-search-and-checkout-quotes).
 
-Standalone `buy` provides search and quotes. For [public Link checkout](https://commerce.fluxapay.xyz/agent.md#public-link-checkout), the host must create a private buyer session before quoting. Ask only for missing information. For Wallet, follow the authorization steps below.
+Standalone `buy` provides search and quotes. For Link, follow `payment_options` when available. Otherwise prefer a confirmed native Link checkout on the exact private HTTPS `checkout_url` for a final live `link_card` or `link` quote. Obtain purchase approval and verify the order ID, amount and currency with the native provider. Never share Link credentials. The assistant’s name alone does not establish support. Use Commerce Link only if native payment is unavailable before any attempt. If status is uncertain or approval has started, stay on the original route.
+
+For [public Commerce Link checkout](https://commerce.fluxapay.xyz/agent.md#public-link-checkout), the host must create a private buyer session before quoting. Ask only for missing information. For Wallet, follow the authorization steps below.
 
 Stop at the requested step. Before payment confirm the seller, item, quantity, delivery, currency and maximum charge. The trusted backend uses FluxA Wallet CLI 0.6.7+ to run `agentic-payment-token create`, saves the payment ID and submits the private file unchanged to Commerce. Keep Wallet credentials and payment tokens out of AI inputs and logs. HTTP 202 acknowledges submission. Use `agentic-payment-token status` with the original ID and verify the order ID, currency and amount before reporting success. [Wallet Browser Proxy](references/wallet-browser-handoff.md)
 
