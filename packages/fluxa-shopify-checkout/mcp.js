@@ -202,8 +202,8 @@ export function registerBuyTool(server, client) {
       + "For WooCommerce, open a verified checkout_url in a fresh browser. merchant_gateways describe the store, not agent payment permissions. "
       + "Confirm the seller, variant, quantity, delivery, currency and maximum charge with the buyer. "
       + (commerce
-        ? "Money amounts use minor units. Show display_amount, e.g. USD 100 cents means USD 1.00. Use only the quoted payment methods. For Link, follow payment_options if installed. Otherwise prefer the host's own Link checkout on an eligible final live checkout_url. "
-          + "Use Commerce Link only when native checkout is unavailable before starting. If declined, pending or uncertain, check the original order. "
+        ? "Money amounts use minor units. Show display_amount, e.g. USD 100 cents means USD 1.00. Use only the quoted payment methods. For Link, follow payment_options if installed. Prefer the agent’s authorized Link OAuth card for Commerce autofill. "
+          + "Next offer passkey or one-time Link autofill. Use host checkout only as a last resort before a spend. If declined, pending or uncertain, check the original order. "
           + "For Shopify Wallet checkout a trusted backend uses FluxA Wallet CLI 0.6.7+ and submits the private payment file. "
           + "Keep credentials and payment tokens out of chat and tools. Verify Wallet payments with "
           + "agentic-payment-token status before reporting an order. See https://commerce.fluxapay.xyz/agent.md."
